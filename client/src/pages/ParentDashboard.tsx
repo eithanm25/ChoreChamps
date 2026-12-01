@@ -975,7 +975,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                   <div className="flex flex-col gap-4 justify-between">
                     <div className="grid grid-cols-2 gap-4">
                       <div className="flex flex-col gap-1">
-                        <label className="text-slate-200 text-sm font-medium">💰 מחיר בסיס (מטבעות)</label>
+                        <label className="text-slate-200 text-sm font-medium min-h-[2.5rem] flex items-end">💰 מחיר בסיס (מטבעות)</label>
                         <input
                           type="number"
                           name="basePrice"
@@ -990,7 +990,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                         />
                       </div>
                       <div className="flex flex-col gap-1">
-                        <label className="text-slate-200 text-sm font-medium">✨ בונוס גג (מטבעות)</label>
+                        <label className="text-slate-200 text-sm font-medium min-h-[2.5rem] flex items-end">✨ בונוס גג (מטבעות)</label>
                         <input
                           type="number"
                           name="maxBonusPrice"
