@@ -7,6 +7,7 @@ import ParentTasksList, { type Task } from '../components/ParentTasksList';
 import ParentRewardsPanel from '../components/ParentRewardsPanel';
 import RecurringTasksPanel from '../components/RecurringTasksPanel';
 import { useNotify } from '../hooks/useNotify';
+import { compressImageForUpload } from '../utils/compressImage';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -305,7 +306,8 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       if (taskForm.assignedToId) {
         formData.append('assignedToId', taskForm.assignedToId);
       }
-      referencePhotos.forEach((file) => {
+      const uploadFiles = await Promise.all(referencePhotos.map(compressImageForUpload));
+      uploadFiles.forEach((file) => {
         formData.append('referencePhoto', file);
       });
       formData.append('useAiReview', String(taskForm.useAiReview));

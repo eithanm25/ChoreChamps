@@ -17,6 +17,13 @@ import sharp from 'sharp';
 const MAX_EDGE = 1600;
 const JPEG_QUALITY = 80;
 
+// Small-instance tuning: libvips' operation cache only helps when the same
+// image is processed repeatedly (never, here) and costs resident memory; one
+// thread per image matches a fractional-CPU host. Throughput across images is
+// bounded separately by backgroundJobs' concurrency cap.
+sharp.cache(false);
+sharp.concurrency(1);
+
 export interface ProcessedImage {
   buffer: Buffer;
   contentType: string;

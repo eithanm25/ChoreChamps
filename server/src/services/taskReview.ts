@@ -91,6 +91,13 @@ export async function runReview(
     return { ok: false, status: 409, error: 'למשימה זו אין ילד משויך' };
   }
 
+  // POST /submit records the submission before its photos are uploaded (see
+  // processSubmissionInBackground); a real submission always ends up with at
+  // least one photo, so an empty list means it's still being processed.
+  if (task.submission && task.submission.photoUrls.length === 0) {
+    return { ok: false, status: 409, error: 'התמונות של הילד עדיין בעיבוד — נסו שוב בעוד כמה שניות' };
+  }
+
   const submissionPhotoUrls = task.submission?.photoUrls ?? [];
 
   if (review.action === 'reject') {

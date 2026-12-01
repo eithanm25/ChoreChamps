@@ -4,6 +4,7 @@ import axios from 'axios';
 import api from '../services/api';
 import type { SafeUser } from '../App';
 import { useNotify } from '../hooks/useNotify';
+import { compressImageForUpload } from '../utils/compressImage';
 import MediaThumbnail from '../components/MediaThumbnail';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
 import CameraCapture from '../components/CameraCapture';
@@ -218,7 +219,8 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
     try {
       const formData = new FormData();
       formData.append('childNotes', proofDescription.trim());
-      selectedPhotos.forEach((file) => {
+      const uploadFiles = await Promise.all(selectedPhotos.map(compressImageForUpload));
+      uploadFiles.forEach((file) => {
         formData.append('photos', file);
       });
 

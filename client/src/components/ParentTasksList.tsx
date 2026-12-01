@@ -548,7 +548,12 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
                             </div>
                           </div>
                         )}
-                        {task.submission.photoUrls && task.submission.photoUrls.length > 0 && (
+                        {task.submission.photoUrls.length === 0 && (
+                          <div className="flex items-center gap-2 bg-slate-950/50 border border-slate-800 p-3 rounded-xl text-[11px] text-slate-400 font-medium animate-pulse">
+                            ⏳ התמונות של הילד בעיבוד ובדיקת ה-AI רצה — יופיעו כאן בעוד כמה שניות
+                          </div>
+                        )}
+                        {task.submission.photoUrls.length > 0 && (
                           <div className="flex flex-col gap-1">
                             <span className="text-[11px] text-slate-400 font-medium">📸 הוכחות ויזואליות מהילד:</span>
                             <div className="flex gap-2 overflow-x-auto py-1">
@@ -619,7 +624,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
                               </button>
                             </div>
                           </form>
-                        ) : (
+                        ) : task.submission.photoUrls.length === 0 ? null : (
                           <div className="flex gap-2">
                             <button
                               type="button"

@@ -12,6 +12,7 @@ import paymentRoutes from './routes/payment.routes';
 import userRoutes from './routes/user.routes';
 import { authLimiter } from './middleware/rateLimit';
 import { checkDeadlineReminders } from './services/deadlineReminders';
+import { drainBackgroundJobs } from './services/backgroundJobs';
 
 dotenv.config();
 
@@ -93,14 +94,24 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 // deadlineReminders.ts's docstring for why this one specifically can't be
 // lazy/on-request like everything else here.
 const DEADLINE_REMINDER_INTERVAL_MS = 5 * 60 * 1000;
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 25 * 1000;
 
 async function bootstrap(): Promise<void> {
   try {
     await AppDataSource.initialize();
     console.log('Database connected successfully');
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`ChoreChamps server running on http://localhost:${PORT}`);
+    });
+
+    // Render sends SIGTERM on every deploy/restart and waits ~30s before
+    // killing the process — use that window to finish photo uploads/AI reviews
+    // that were already accepted, instead of silently dropping them.
+    process.once('SIGTERM', () => {
+      console.log('SIGTERM received — draining background jobs before exit');
+      server.close();
+      drainBackgroundJobs(SHUTDOWN_DRAIN_TIMEOUT_MS).finally(() => process.exit(0));
     });
 
     setInterval(() => {

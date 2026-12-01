@@ -26,9 +26,10 @@ import {
   deleteObjects,
   contentTypeForKey,
 } from '../services/storage';
-import { toTaskDto, toPublicPhotoUrl, toPublicMember } from '../utils/serializers';
+import { toTaskDto, toPublicMember } from '../utils/serializers';
 import { notifyTaskApproved, notifyTaskAssigned, notifyTaskOpenForClaim, notifyTaskSubmitted } from '../services/oneSignal';
 import { broadcastFamilyUpdate } from '../services/realtime';
+import { runInBackground } from '../services/backgroundJobs';
 import { generateDueRecurringTasks, buildOccurrenceFromTemplate } from '../services/recurringTasks';
 import { enforceDueDeadlines } from '../services/taskDeadlines';
 import {
@@ -40,7 +41,7 @@ import {
   tierAllowsPdfUploads,
 } from '../utils/subscriptionLimits';
 import multer from 'multer';
-import { MoreThanOrEqual } from 'typeorm';
+import { In, MoreThanOrEqual } from 'typeorm';
 
 // Files are held in memory, then compressed and streamed to object storage
 // (Cloudflare R2) — nothing touches the local disk.
@@ -61,6 +62,37 @@ async function storeUpload(file: Express.Multer.File, prefix: string): Promise<s
   return uploadObject(buffer, contentType, prefix);
 }
 
+/** Upload every file; on any failure, delete whichever ones did make it to R2 and rethrow. */
+async function storeAllOrNothing(files: Express.Multer.File[], prefix: string): Promise<string[]> {
+  const results = await Promise.allSettled(files.map((f) => storeUpload(f, prefix)));
+  const keys = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failure) {
+    await deleteObjects(keys);
+    throw failure.reason;
+  }
+  return keys;
+}
+
+/**
+ * Stores a new task's reference files after POST /api/tasks has already
+ * responded, then points the task row(s) at them. If the parent deleted the
+ * task in the meantime the UPDATE matches nothing and the files are removed
+ * again. A failed upload leaves the task in place without a reference photo —
+ * it was optional to begin with.
+ */
+function attachReferencePhotosInBackground(familyId: string, taskIds: string[], files: Express.Multer.File[]): void {
+  runInBackground(`reference photos for ${taskIds.join(',')}`, async () => {
+    const keys = await storeAllOrNothing(files, `references/${familyId}`);
+    const result = await AppDataSource.getRepository(Task).update({ id: In(taskIds) }, { referencePhotoUrls: keys });
+    if (!result.affected) {
+      await deleteObjects(keys);
+      return;
+    }
+    broadcastFamilyUpdate(familyId);
+  });
+}
+
 /** Load stored reference photos as in-memory images for the AI review, skipping PDFs and unreadable objects. */
 async function loadReferenceImages(keys: string[]): Promise<ReviewImage[]> {
   const images = await Promise.all(
@@ -78,6 +110,100 @@ async function loadReferenceImages(keys: string[]): Promise<ReviewImage[]> {
     }),
   );
   return images.filter((img): img is ReviewImage => img !== null);
+}
+
+interface SubmissionJob {
+  task: Task;
+  submissionId: string;
+  childName: string;
+  files: Express.Multer.File[];
+  wantsAiReview: boolean;
+  /** What the task's status was before this submission flipped it to COMPLETED — restored if processing fails. */
+  previousStatus: TaskStatus;
+}
+
+/**
+ * The slow half of POST /:taskId/submit, run after the child already has their
+ * response: compress + upload the proof photos, run the AI review, then fill
+ * them into the submission row that was created empty. The parent's push
+ * notification is only sent once this finishes, so it never points at a
+ * half-processed submission.
+ *
+ * If the task was deleted meanwhile (the submission cascades with it), the
+ * UPDATE matches nothing and the uploaded photos are removed again. If
+ * processing itself fails, the submission is withdrawn and the task goes back
+ * to its previous status so the child can simply submit again.
+ */
+function processSubmissionInBackground(job: SubmissionJob): void {
+  const { task, submissionId, childName, files, wantsAiReview, previousStatus } = job;
+
+  runInBackground(`submission ${submissionId}`, async () => {
+    let photoKeys: string[] = [];
+    try {
+      // compressPhoto never throws; the compressed buffers are reused for the
+      // AI call, so there is no download round-trip.
+      const processed = await Promise.all(files.map((file) => compressPhoto(file.buffer, file.mimetype)));
+      const uploads = await Promise.allSettled(
+        processed.map((p) => uploadObject(p.buffer, p.contentType, `submissions/${task.id}`)),
+      );
+      photoKeys = uploads.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      const uploadFailure = uploads.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (uploadFailure) {
+        throw uploadFailure.reason;
+      }
+
+      let aiSummary: AiReview | null = null;
+      if (wantsAiReview) {
+        const executionPhotos: ReviewImage[] = [];
+        for (const p of processed) {
+          if (isSupportedVisionImage(p.contentType)) {
+            executionPhotos.push({ buffer: p.buffer, mediaType: p.contentType });
+          }
+        }
+
+        if (executionPhotos.length > 0) {
+          // reviewChorePhoto never throws — it returns null when the review is unavailable.
+          aiSummary = await reviewChorePhoto({
+            executionPhotos,
+            referencePhotos: await loadReferenceImages(task.referencePhotoUrls ?? []),
+            title: task.title,
+            description: task.description,
+          });
+
+          // Only a review that actually ran counts against quota — an outage or
+          // missing API key shouldn't cost the family one of their free checks.
+          if (aiSummary !== null) {
+            await AppDataSource.getRepository(Family).increment({ id: task.family.id }, 'aiUsageCount', 1);
+          }
+        }
+      }
+
+      const result = await AppDataSource.getRepository(Submission).update(
+        { id: submissionId },
+        { photoUrls: photoKeys, aiSummary: aiSummary as Submission['aiSummary'] },
+      );
+      if (!result.affected) {
+        await deleteObjects(photoKeys);
+        return;
+      }
+
+      notifyTaskSubmitted(task.family.id, childName, task.title);
+      broadcastFamilyUpdate(task.family.id);
+    } catch (err) {
+      console.error(`[tasks/submit] background processing failed for submission ${submissionId}; withdrawing it:`, err);
+      await deleteObjects(photoKeys);
+      await AppDataSource.transaction(async (manager) => {
+        await manager.delete(Submission, { id: submissionId });
+        await manager
+          .createQueryBuilder()
+          .update(Task)
+          .set({ status: previousStatus, rejectionNote: task.rejectionNote })
+          .where('id = :taskId AND status = :completed', { taskId: task.id, completed: TaskStatus.COMPLETED })
+          .execute();
+      });
+      broadcastFamilyUpdate(task.family.id);
+    }
+  });
 }
 
 /** One multer instance per tier, built once — file-count cap and allowed types both vary by tier. */
@@ -364,10 +490,10 @@ router.post(
       assignedChild = childUser;
     }
 
+    // Reference files are compressed/uploaded after the response is sent (see
+    // attachReferencePhotosInBackground) — the task row is created without
+    // them and patched once they're in R2.
     const referencePhotoFiles = (req.files as Express.Multer.File[] | undefined) ?? [];
-    const referenceKeys = await Promise.all(
-      referencePhotoFiles.map((f) => storeUpload(f, `references/${parent.family!.id}`)),
-    );
 
     const sharedFields = {
       title,
@@ -378,7 +504,7 @@ router.post(
       family: parent.family,
       createdBy: parent,
       assignedTo: assignedChild,
-      referencePhotoUrls: referenceKeys.length > 0 ? referenceKeys : null,
+      referencePhotoUrls: null,
       useAiReview: parseAiReviewFlag(useAiReview),
     };
 
@@ -388,6 +514,10 @@ router.post(
     // a gap where only an invisible config row exists (see
     // buildOccurrenceFromTemplate's docstring).
     let resultTask: Task;
+    // Every row that should end up pointing at the reference files — for a
+    // recurring chore that's the template (future occurrences copy from it)
+    // plus the first occurrence created right now.
+    const createdTaskIds: string[] = [];
 
     if (wantsRecurring) {
       const template = taskRepo.create({
@@ -404,6 +534,7 @@ router.post(
       const firstOccurrence = buildOccurrenceFromTemplate(template);
       await taskRepo.save(firstOccurrence);
       resultTask = firstOccurrence;
+      createdTaskIds.push(template.id, firstOccurrence.id);
     } else {
       const task = taskRepo.create({
         ...sharedFields,
@@ -416,6 +547,7 @@ router.post(
       });
       await taskRepo.save(task);
       resultTask = task;
+      createdTaskIds.push(task.id);
     }
 
     if (assignedChild) {
@@ -426,6 +558,10 @@ router.post(
     broadcastFamilyUpdate(parent.family.id);
 
     res.status(201).json({ task: toTaskDto(resultTask) });
+
+    if (referencePhotoFiles.length > 0) {
+      attachReferencePhotosInBackground(parent.family.id, createdTaskIds, referencePhotoFiles);
+    }
   },
 );
 
@@ -831,46 +967,14 @@ router.post(
         return;
       }
 
-      // Compress each photo, then store it in R2. The compressed buffers are
-      // reused for the AI call, so there is no download round-trip.
-      const processed = await Promise.all(
-        files.map((file) => compressPhoto(file.buffer, file.mimetype)),
-      );
-      const photoKeys = await Promise.all(
-        processed.map((p) => uploadObject(p.buffer, p.contentType, `submissions/${task.id}`)),
-      );
+      const previousStatus = isResubmission ? TaskStatus.REJECTED : TaskStatus.PENDING;
 
-      let aiSummary: AiReview | null = null;
-      if (wantsAiReview) {
-        const executionPhotos: ReviewImage[] = [];
-        for (const p of processed) {
-          if (isSupportedVisionImage(p.contentType)) {
-            executionPhotos.push({ buffer: p.buffer, mediaType: p.contentType });
-          }
-        }
-
-        if (executionPhotos.length > 0) {
-          // Runs before the transaction: this is a ~6s network call and must not
-          // hold a DB transaction open. reviewChorePhoto never throws — it returns
-          // null when the review is unavailable.
-          aiSummary = await reviewChorePhoto({
-            executionPhotos,
-            referencePhotos: await loadReferenceImages(task.referencePhotoUrls ?? []),
-            title: task.title,
-            description: task.description,
-          });
-
-          // Only a review that actually ran counts against quota — an outage or
-          // missing API key (reviewChorePhoto returning null) shouldn't cost the
-          // family one of their free checks. Tracked for every tier, even
-          // though only FREE is capacity-limited above, so usage stays visible
-          // for PREMIUM households too.
-          if (aiSummary !== null) {
-            await AppDataSource.getRepository(Family).increment({ id: task.family.id }, 'aiUsageCount', 1);
-          }
-        }
-      }
-
+      // The submission is recorded right away with no photos and no AI
+      // review; both are filled in by processSubmissionInBackground after the
+      // child already has their response. Empty photoUrls is the "still
+      // processing" marker — a finished submission always has at least one
+      // photo (enforced above), and runReview refuses to review one without.
+      //
       // Status flip and submission insert are one atomic unit, so the child can
       // never end up with a saved submission on a task still marked 'pending'.
       const submission = await AppDataSource.transaction(async (manager) => {
@@ -880,10 +984,7 @@ router.post(
           .createQueryBuilder()
           .update(Task)
           .set({ status: TaskStatus.COMPLETED, rejectionNote: null })
-          .where('id = :taskId AND status = :expected', {
-            taskId,
-            expected: isResubmission ? TaskStatus.REJECTED : TaskStatus.PENDING,
-          })
+          .where('id = :taskId AND status = :expected', { taskId, expected: previousStatus })
           .execute();
 
         if (!transition.affected) {
@@ -893,22 +994,18 @@ router.post(
         const created = manager.create(Submission, {
           taskId: task.id,
           childId: child.id,
-          photoUrls: photoKeys,
-          aiSummary,
+          photoUrls: [],
+          aiSummary: null,
         });
         await manager.save(created);
         return created;
       });
 
       if (!submission) {
-        // The status flip lost the race (task already submitted elsewhere) —
-        // the photos we just uploaded belong to no submission, so drop them.
-        await deleteObjects(photoKeys);
         res.status(409).json({ error: 'המשימה כבר נשלחה להורים' });
         return;
       }
 
-      notifyTaskSubmitted(task.family.id, child.name, task.title);
       broadcastFamilyUpdate(task.family.id);
 
       res.status(201).json({
@@ -921,11 +1018,19 @@ router.post(
         },
         submission: {
           id: submission.id,
-          photoUrls: submission.photoUrls.map(toPublicPhotoUrl),
-          aiSummary: submission.aiSummary,
+          photoUrls: [],
+          aiSummary: null,
           submittedAt: submission.submittedAt,
         },
-        aiReviewAvailable: aiSummary !== null,
+      });
+
+      processSubmissionInBackground({
+        task,
+        submissionId: submission.id,
+        childName: child.name,
+        files,
+        wantsAiReview,
+        previousStatus,
       });
     } catch (err) {
       console.error('[tasks/submit] נכשלה שליחת המשימה להורים:', err);
