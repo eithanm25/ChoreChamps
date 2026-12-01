@@ -1,0 +1,103 @@
+import { randomUUID } from 'crypto';
+import { copyObject, createUploadUrl, deleteObjects, headObject } from './storage';
+
+/**
+ * Direct-to-R2 uploads for PDFs (Premium worksheets/tests, either as a task's
+ * reference file or as a child's proof). PDFs can't be compressed, so routing
+ * them through the API server would mean holding up to MAX_DIRECT_PDF_BYTES in
+ * memory per request — a burst of those is what would knock over a small
+ * instance. Instead:
+ *
+ *   1. The browser asks for a presigned URL (POST /api/uploads/pdf-url) and
+ *      PUTs the file straight to R2 under pending/<purpose>/<familyId>/.
+ *   2. It sends the returned key along with the task creation / submission.
+ *   3. claimPendingPdfs() verifies the object (right family, right type, size
+ *      cap) and copies it R2-side into its permanent prefix.
+ *
+ * Anything uploaded but never claimed (tab closed, form abandoned) stays under
+ * pending/ — an R2 lifecycle rule on that prefix deletes it after a day.
+ */
+
+export const MAX_DIRECT_PDF_BYTES = 20 * 1024 * 1024;
+const UPLOAD_URL_TTL_SECONDS = 10 * 60;
+const PDF_CONTENT_TYPE = 'application/pdf';
+const UUID_PDF = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/;
+
+export type DirectUploadPurpose = 'reference' | 'submission';
+
+export class DirectUploadError extends Error {}
+
+function pendingPrefix(purpose: DirectUploadPurpose, familyId: string): string {
+  return `pending/${purpose}/${familyId}/`;
+}
+
+export async function createPendingPdfUpload(
+  purpose: DirectUploadPurpose,
+  familyId: string,
+): Promise<{ key: string; uploadUrl: string }> {
+  const key = `${pendingPrefix(purpose, familyId)}${randomUUID()}.pdf`;
+  const uploadUrl = await createUploadUrl(key, PDF_CONTENT_TYPE, UPLOAD_URL_TTL_SECONDS);
+  return { key, uploadUrl };
+}
+
+/** The `pdfKeys` multipart field is a JSON array of pending keys; anything else is rejected. */
+export function parsePdfKeysField(raw: unknown): string[] {
+  if (raw === undefined || raw === null || raw === '') {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(String(raw));
+  } catch {
+    throw new DirectUploadError('רשימת קבצי ה-PDF אינה תקינה');
+  }
+  if (!Array.isArray(parsed) || !parsed.every((k) => typeof k === 'string')) {
+    throw new DirectUploadError('רשימת קבצי ה-PDF אינה תקינה');
+  }
+  return parsed;
+}
+
+/**
+ * Verifies each pending PDF and copies it to `${finalPrefix}/<uuid>.pdf`.
+ * All-or-nothing: if any key is invalid or a copy fails, every copy already
+ * made is deleted and a DirectUploadError is thrown. Returns the permanent keys.
+ */
+export async function claimPendingPdfs(
+  keys: string[],
+  purpose: DirectUploadPurpose,
+  familyId: string,
+  finalPrefix: string,
+): Promise<string[]> {
+  const prefix = pendingPrefix(purpose, familyId);
+  const claimed: string[] = [];
+
+  try {
+    for (const key of keys) {
+      const fileName = key.startsWith(prefix) ? key.slice(prefix.length) : '';
+      if (!UUID_PDF.test(fileName)) {
+        throw new DirectUploadError('קובץ PDF לא תקין');
+      }
+
+      const meta = await headObject(key);
+      if (!meta) {
+        throw new DirectUploadError('קובץ ה-PDF לא הועלה במלואו — נסו לצרף אותו שוב');
+      }
+      if (meta.contentType !== PDF_CONTENT_TYPE) {
+        throw new DirectUploadError('רק קבצי PDF ניתנים להעלאה בדרך זו');
+      }
+      if (meta.size > MAX_DIRECT_PDF_BYTES) {
+        throw new DirectUploadError(`כל קובץ PDF חייב להיות עד ${MAX_DIRECT_PDF_BYTES / (1024 * 1024)}MB`);
+      }
+
+      const finalKey = `${finalPrefix}/${fileName}`;
+      await copyObject(key, finalKey);
+      claimed.push(finalKey);
+    }
+  } catch (err) {
+    await deleteObjects(claimed);
+    throw err;
+  }
+
+  await deleteObjects(keys);
+  return claimed;
+}

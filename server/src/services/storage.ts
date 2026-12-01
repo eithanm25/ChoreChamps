@@ -3,8 +3,11 @@ import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
+  CopyObjectCommand,
   DeleteObjectsCommand,
 } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 /**
  * Object storage for proof/reference photos, backed by Cloudflare R2 (S3 API).
@@ -106,6 +109,52 @@ export async function uploadObject(
     }),
   );
   return key;
+}
+
+/**
+ * A short-lived URL the browser can PUT one object to directly, so large files
+ * never pass through (or sit in the memory of) the API server. The content
+ * type is part of the signature — the browser must send exactly this
+ * Content-Type header or R2 rejects the upload.
+ */
+export async function createUploadUrl(key: string, contentType: string, expiresInSeconds: number): Promise<string> {
+  return getSignedUrl(
+    requireClient(),
+    new PutObjectCommand({
+      Bucket: R2_BUCKET,
+      Key: key,
+      ContentType: contentType,
+      CacheControl: 'public, max-age=31536000, immutable',
+    }),
+    // The presigner leaves Content-Type unsigned by default, which would let the
+    // URL holder store any type; signing it makes R2 reject a mismatched PUT.
+    { expiresIn: expiresInSeconds, signableHeaders: new Set(['content-type']) },
+  );
+}
+
+/** Size and content type of a stored object, or null if it doesn't exist. */
+export async function headObject(key: string): Promise<{ size: number; contentType: string | null } | null> {
+  try {
+    const res = await requireClient().send(new HeadObjectCommand({ Bucket: R2_BUCKET, Key: key }));
+    return { size: res.ContentLength ?? 0, contentType: res.ContentType ?? null };
+  } catch (err) {
+    const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    if (status === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Server-side copy inside the bucket — no bytes pass through this process. */
+export async function copyObject(sourceKey: string, destinationKey: string): Promise<void> {
+  await requireClient().send(
+    new CopyObjectCommand({
+      Bucket: R2_BUCKET,
+      CopySource: `${R2_BUCKET}/${sourceKey}`,
+      Key: destinationKey,
+    }),
+  );
 }
 
 /** Download one object's bytes. Used to feed stored reference photos to the AI review. */

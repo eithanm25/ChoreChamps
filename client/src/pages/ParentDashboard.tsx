@@ -8,6 +8,7 @@ import ParentRewardsPanel from '../components/ParentRewardsPanel';
 import RecurringTasksPanel from '../components/RecurringTasksPanel';
 import { useNotify } from '../hooks/useNotify';
 import { compressImageForUpload } from '../utils/compressImage';
+import { splitAndUploadPdfs } from '../utils/directUpload';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -306,10 +307,16 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       if (taskForm.assignedToId) {
         formData.append('assignedToId', taskForm.assignedToId);
       }
-      const uploadFiles = await Promise.all(referencePhotos.map(compressImageForUpload));
+      // PDFs go straight to R2 (never through our server); images are shrunk
+      // on the device first and sent with the form.
+      const { otherFiles, pdfKeys } = await splitAndUploadPdfs(referencePhotos, 'reference');
+      const uploadFiles = await Promise.all(otherFiles.map(compressImageForUpload));
       uploadFiles.forEach((file) => {
         formData.append('referencePhoto', file);
       });
+      if (pdfKeys.length > 0) {
+        formData.append('pdfKeys', JSON.stringify(pdfKeys));
+      }
       formData.append('useAiReview', String(taskForm.useAiReview));
       formData.append('isRecurring', String(taskForm.isRecurring));
       if (taskForm.isRecurring) {
@@ -349,6 +356,8 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       let errorMessage = 'שגיאה בפרסום המשימה';
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
+      } else if (err instanceof Error) {
+        errorMessage = err.message;
       }
       notifyError(errorMessage);
     } finally {

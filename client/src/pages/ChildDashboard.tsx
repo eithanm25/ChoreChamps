@@ -5,6 +5,7 @@ import api from '../services/api';
 import type { SafeUser } from '../App';
 import { useNotify } from '../hooks/useNotify';
 import { compressImageForUpload } from '../utils/compressImage';
+import { splitAndUploadPdfs } from '../utils/directUpload';
 import MediaThumbnail from '../components/MediaThumbnail';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
 import CameraCapture from '../components/CameraCapture';
@@ -219,10 +220,16 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
     try {
       const formData = new FormData();
       formData.append('childNotes', proofDescription.trim());
-      const uploadFiles = await Promise.all(selectedPhotos.map(compressImageForUpload));
+      // PDFs go straight to R2 (never through our server); photos are shrunk
+      // on the device first and sent with the form.
+      const { otherFiles, pdfKeys } = await splitAndUploadPdfs(selectedPhotos, 'submission');
+      const uploadFiles = await Promise.all(otherFiles.map(compressImageForUpload));
       uploadFiles.forEach((file) => {
         formData.append('photos', file);
       });
+      if (pdfKeys.length > 0) {
+        formData.append('pdfKeys', JSON.stringify(pdfKeys));
+      }
 
       const response = await api.post(`/api/tasks/${submittingTaskId}/submit`, formData);
 
@@ -254,6 +261,8 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
       let errorText = 'שגיאה בשליחת המשימה להורים';
       if (axios.isAxiosError(err)) {
         errorText = err.response?.data?.error || err.message;
+      } else if (err instanceof Error) {
+        errorText = err.message;
       }
       notifyError(errorText);
     } finally {

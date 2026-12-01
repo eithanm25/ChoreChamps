@@ -30,6 +30,12 @@ import { toTaskDto, toPublicMember } from '../utils/serializers';
 import { notifyTaskApproved, notifyTaskAssigned, notifyTaskOpenForClaim, notifyTaskSubmitted } from '../services/oneSignal';
 import { broadcastFamilyUpdate } from '../services/realtime';
 import { runInBackground } from '../services/backgroundJobs';
+import {
+  claimPendingPdfs,
+  DirectUploadError,
+  parsePdfKeysField,
+  type DirectUploadPurpose,
+} from '../services/directUploads';
 import { generateDueRecurringTasks, buildOccurrenceFromTemplate } from '../services/recurringTasks';
 import { enforceDueDeadlines } from '../services/taskDeadlines';
 import {
@@ -50,14 +56,11 @@ const storage = multer.memoryStorage();
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 
 /**
- * Compress an uploaded image and store it in R2; PDFs (PREMIUM reference
- * uploads) are stored as-is since they're never image-compressed. Returns the
- * object key to persist on the task/submission.
+ * Compress an uploaded image and store it in R2. Returns the object key to
+ * persist on the task/submission. PDFs never arrive here — they're uploaded
+ * straight to R2 by the browser (see services/directUploads.ts).
  */
 async function storeUpload(file: Express.Multer.File, prefix: string): Promise<string> {
-  if (file.mimetype === 'application/pdf') {
-    return uploadObject(file.buffer, 'application/pdf', prefix);
-  }
   const { buffer, contentType } = await compressPhoto(file.buffer, file.mimetype);
   return uploadObject(buffer, contentType, prefix);
 }
@@ -78,15 +81,23 @@ async function storeAllOrNothing(files: Express.Multer.File[], prefix: string): 
  * Stores a new task's reference files after POST /api/tasks has already
  * responded, then points the task row(s) at them. If the parent deleted the
  * task in the meantime the UPDATE matches nothing and the files are removed
- * again. A failed upload leaves the task in place without a reference photo —
- * it was optional to begin with.
+ * again. A failed upload leaves the task in place with only its PDFs (already
+ * stored at creation) — reference files were optional to begin with.
  */
-function attachReferencePhotosInBackground(familyId: string, taskIds: string[], files: Express.Multer.File[]): void {
+function attachReferencePhotosInBackground(
+  familyId: string,
+  taskIds: string[],
+  files: Express.Multer.File[],
+  pdfKeys: string[],
+): void {
   runInBackground(`reference photos for ${taskIds.join(',')}`, async () => {
-    const keys = await storeAllOrNothing(files, `references/${familyId}`);
-    const result = await AppDataSource.getRepository(Task).update({ id: In(taskIds) }, { referencePhotoUrls: keys });
+    const imageKeys = await storeAllOrNothing(files, `references/${familyId}`);
+    const result = await AppDataSource.getRepository(Task).update(
+      { id: In(taskIds) },
+      { referencePhotoUrls: [...pdfKeys, ...imageKeys] },
+    );
     if (!result.affected) {
-      await deleteObjects(keys);
+      await deleteObjects(imageKeys);
       return;
     }
     broadcastFamilyUpdate(familyId);
@@ -117,6 +128,8 @@ interface SubmissionJob {
   submissionId: string;
   childName: string;
   files: Express.Multer.File[];
+  /** Proof PDFs already claimed into R2 at request time — stored alongside the images, never sent to the AI. */
+  pdfKeys: string[];
   wantsAiReview: boolean;
   /** What the task's status was before this submission flipped it to COMPLETED — restored if processing fails. */
   previousStatus: TaskStatus;
@@ -135,7 +148,7 @@ interface SubmissionJob {
  * to its previous status so the child can simply submit again.
  */
 function processSubmissionInBackground(job: SubmissionJob): void {
-  const { task, submissionId, childName, files, wantsAiReview, previousStatus } = job;
+  const { task, submissionId, childName, files, pdfKeys, wantsAiReview, previousStatus } = job;
 
   runInBackground(`submission ${submissionId}`, async () => {
     let photoKeys: string[] = [];
@@ -180,10 +193,10 @@ function processSubmissionInBackground(job: SubmissionJob): void {
 
       const result = await AppDataSource.getRepository(Submission).update(
         { id: submissionId },
-        { photoUrls: photoKeys, aiSummary: aiSummary as Submission['aiSummary'] },
+        { photoUrls: [...pdfKeys, ...photoKeys], aiSummary: aiSummary as Submission['aiSummary'] },
       );
       if (!result.affected) {
-        await deleteObjects(photoKeys);
+        await deleteObjects([...pdfKeys, ...photoKeys]);
         return;
       }
 
@@ -191,7 +204,7 @@ function processSubmissionInBackground(job: SubmissionJob): void {
       broadcastFamilyUpdate(task.family.id);
     } catch (err) {
       console.error(`[tasks/submit] background processing failed for submission ${submissionId}; withdrawing it:`, err);
-      await deleteObjects(photoKeys);
+      await deleteObjects([...pdfKeys, ...photoKeys]);
       await AppDataSource.transaction(async (manager) => {
         await manager.delete(Submission, { id: submissionId });
         await manager
@@ -206,21 +219,23 @@ function processSubmissionInBackground(job: SubmissionJob): void {
   });
 }
 
-/** One multer instance per tier, built once — file-count cap and allowed types both vary by tier. */
+// Multipart bodies carry images only. PDFs (Premium) are uploaded by the
+// browser straight to R2 and referenced by key in the `pdfKeys` field — see
+// services/directUploads.ts — so this process never buffers one in memory.
+const imageOnlyFilter: multer.Options['fileFilter'] = (req, file, cb) => {
+  if (!file.mimetype.startsWith('image/')) {
+    cb(new Error('רק קבצי תמונה מותרים'));
+    return;
+  }
+  cb(null, true);
+};
+
+/** One multer instance per tier, built once — the file-count cap varies by tier. */
 function buildExecutionUpload(tier: SubscriptionTier): ReturnType<typeof multer> {
-  const allowPdf = tierAllowsPdfUploads(tier);
   return multer({
     storage,
     limits: { fileSize: MAX_PHOTO_BYTES, files: MAX_EXECUTION_PHOTOS_BY_TIER[tier] },
-    fileFilter: (req, file, cb) => {
-      const isImage = file.mimetype.startsWith('image/');
-      const isPdf = allowPdf && file.mimetype === 'application/pdf';
-      if (!isImage && !isPdf) {
-        cb(new Error(allowPdf ? 'רק קבצי תמונה או PDF מותרים' : 'רק קבצי תמונה מותרים'));
-        return;
-      }
-      cb(null, true);
-    },
+    fileFilter: imageOnlyFilter,
   });
 }
 
@@ -230,25 +245,58 @@ const executionUploadByTier: Record<SubscriptionTier, ReturnType<typeof multer>>
 };
 
 /**
- * Reference photo upload (task creation) — how many files and which types are
- * accepted both vary by tier (see subscriptionLimits.ts's
- * MAX_REFERENCE_PHOTOS_BY_TIER — FREE: 1, PREMIUM: 10 + PDFs).
+ * Reference photo upload (task creation) — how many files are accepted varies
+ * by tier (see subscriptionLimits.ts's MAX_REFERENCE_PHOTOS_BY_TIER — FREE: 1,
+ * PREMIUM: 10, PDFs included in that count but uploaded directly to R2).
  */
 function buildReferenceUpload(tier: SubscriptionTier): ReturnType<typeof multer> {
-  const allowPdf = tierAllowsPdfUploads(tier);
   return multer({
     storage,
     limits: { fileSize: MAX_PHOTO_BYTES, files: MAX_REFERENCE_PHOTOS_BY_TIER[tier] },
-    fileFilter: (req, file, cb) => {
-      const isImage = file.mimetype.startsWith('image/');
-      const isPdf = allowPdf && file.mimetype === 'application/pdf';
-      if (!isImage && !isPdf) {
-        cb(new Error(allowPdf ? 'רק קבצי תמונה או PDF מותרים' : 'רק קבצי תמונה מותרים'));
-        return;
-      }
-      cb(null, true);
-    },
+    fileFilter: imageOnlyFilter,
   });
+}
+
+/**
+ * Validates and claims the `pdfKeys` field alongside `imageCount` multipart
+ * images: the family's tier must allow PDFs and the combined count must fit
+ * `maxFiles`. Returns the permanent keys, or sends a 400/403 and returns null.
+ */
+async function claimPdfKeysOrReject(
+  res: Response,
+  rawPdfKeys: unknown,
+  opts: {
+    purpose: DirectUploadPurpose;
+    familyId: string;
+    tier: SubscriptionTier;
+    imageCount: number;
+    maxFiles: number;
+    finalPrefix: string;
+  },
+): Promise<string[] | null> {
+  try {
+    const pendingKeys = parsePdfKeysField(rawPdfKeys);
+    if (pendingKeys.length === 0) {
+      return [];
+    }
+    if (!tierAllowsPdfUploads(opts.tier)) {
+      res.status(403).json({ error: 'העלאת קבצי PDF זמינה במנוי צ׳אמפ בלבד' });
+      return null;
+    }
+    if (pendingKeys.length + opts.imageCount > opts.maxFiles) {
+      res.status(400).json({ error: `אפשר לצרף עד ${opts.maxFiles} קבצים` });
+      return null;
+    }
+    return await claimPendingPdfs(pendingKeys, opts.purpose, opts.familyId, opts.finalPrefix);
+  } catch (err) {
+    if (err instanceof DirectUploadError) {
+      res.status(400).json({ error: err.message });
+      return null;
+    }
+    console.error('[tasks] failed to claim uploaded PDFs:', err);
+    res.status(500).json({ error: 'שגיאה בשמירת קבצי ה-PDF. נסו שוב בעוד רגע.' });
+    return null;
+  }
 }
 
 const referenceUploadByTier: Record<SubscriptionTier, ReturnType<typeof multer>> = {
@@ -335,6 +383,7 @@ router.post(
       dueAt,
       latePenaltyAmount,
       deadlineDurationMinutes,
+      pdfKeys,
     } = req.body as {
       title?: string;
       description?: string;
@@ -353,6 +402,8 @@ router.post(
       latePenaltyAmount?: unknown;
       /** Recurring-only deadline, as a raw minute count (parent's hours+minutes input, combined client-side) — a template has no fixed dueAt of its own; every clone it generates computes its own fresh one from this duration. */
       deadlineDurationMinutes?: unknown;
+      /** JSON array of pending R2 keys for reference PDFs the browser already uploaded directly (see services/directUploads.ts). */
+      pdfKeys?: unknown;
     };
 
     if (!title || typeof title !== 'string') {
@@ -490,10 +541,22 @@ router.post(
       assignedChild = childUser;
     }
 
-    // Reference files are compressed/uploaded after the response is sent (see
-    // attachReferencePhotosInBackground) — the task row is created without
-    // them and patched once they're in R2.
+    // Reference images are compressed/uploaded after the response is sent (see
+    // attachReferencePhotosInBackground) — the task row is created with only
+    // its PDFs (already in R2, claimed here) and patched once images land.
     const referencePhotoFiles = (req.files as Express.Multer.File[] | undefined) ?? [];
+    const familyTier = parent.family.tier ?? SubscriptionTier.FREE;
+    const referencePdfKeys = await claimPdfKeysOrReject(res, pdfKeys, {
+      purpose: 'reference',
+      familyId: parent.family.id,
+      tier: familyTier,
+      imageCount: referencePhotoFiles.length,
+      maxFiles: MAX_REFERENCE_PHOTOS_BY_TIER[familyTier],
+      finalPrefix: `references/${parent.family.id}`,
+    });
+    if (!referencePdfKeys) {
+      return;
+    }
 
     const sharedFields = {
       title,
@@ -504,7 +567,7 @@ router.post(
       family: parent.family,
       createdBy: parent,
       assignedTo: assignedChild,
-      referencePhotoUrls: null,
+      referencePhotoUrls: referencePdfKeys.length > 0 ? referencePdfKeys : null,
       useAiReview: parseAiReviewFlag(useAiReview),
     };
 
@@ -560,7 +623,7 @@ router.post(
     res.status(201).json({ task: toTaskDto(resultTask) });
 
     if (referencePhotoFiles.length > 0) {
-      attachReferencePhotosInBackground(parent.family.id, createdTaskIds, referencePhotoFiles);
+      attachReferencePhotosInBackground(parent.family.id, createdTaskIds, referencePhotoFiles, referencePdfKeys);
     }
   },
 );
@@ -881,11 +944,20 @@ router.post(
   async (req: AuthenticatedRequest, res: Response) => {
     const taskId = req.params.taskId as string;
     const child = req.user!;
-    const { childNotes } = req.body as { childNotes?: string };
+    // pdfKeys: JSON array of pending R2 keys for proof PDFs the browser
+    // uploaded directly (Premium) — see services/directUploads.ts.
+    const { childNotes, pdfKeys } = req.body as { childNotes?: string; pdfKeys?: unknown };
 
-    // וידוא שהועלו קבצים
-    const files = req.files as Express.Multer.File[];
-    if (!files || files.length === 0) {
+    // וידוא שהועלו קבצים — תמונות בגוף הבקשה ו/או PDF שכבר הועלה ישירות
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    let pendingPdfCount: number;
+    try {
+      pendingPdfCount = parsePdfKeysField(pdfKeys).length;
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'רשימת קבצי ה-PDF אינה תקינה' });
+      return;
+    }
+    if (files.length + pendingPdfCount === 0) {
       res.status(400).json({ error: 'חובה לצלם או להעלות לפחות תמונה אחת של המשימה' });
       return;
     }
@@ -967,6 +1039,19 @@ router.post(
         return;
       }
 
+      const familyTier = task.family.tier ?? SubscriptionTier.FREE;
+      const proofPdfKeys = await claimPdfKeysOrReject(res, pdfKeys, {
+        purpose: 'submission',
+        familyId: task.family.id,
+        tier: familyTier,
+        imageCount: files.length,
+        maxFiles: MAX_EXECUTION_PHOTOS_BY_TIER[familyTier],
+        finalPrefix: `submissions/${task.id}`,
+      });
+      if (!proofPdfKeys) {
+        return;
+      }
+
       const previousStatus = isResubmission ? TaskStatus.REJECTED : TaskStatus.PENDING;
 
       // The submission is recorded right away with no photos and no AI
@@ -1002,6 +1087,7 @@ router.post(
       });
 
       if (!submission) {
+        await deleteObjects(proofPdfKeys);
         res.status(409).json({ error: 'המשימה כבר נשלחה להורים' });
         return;
       }
@@ -1029,6 +1115,7 @@ router.post(
         submissionId: submission.id,
         childName: child.name,
         files,
+        pdfKeys: proofPdfKeys,
         wantsAiReview,
         previousStatus,
       });

@@ -71,3 +71,17 @@ export const submitLimiter = rateLimit({
   keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? 'unauthenticated',
   message: { error: 'הגעתם למגבלת ההגשות לשעה. נסו שוב מאוחר יותר.' },
 });
+
+/**
+ * `POST /api/uploads/pdf-url`: each issued URL lets the caller write up to
+ * 20MB into R2, so cap how many a single account can request — generous for
+ * a real parent attaching worksheets, tight for a script filling the bucket.
+ */
+export const directUploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? 'unauthenticated',
+  message: { error: 'הגעתם למגבלת העלאות הקבצים לשעה. נסו שוב מאוחר יותר.' },
+});
