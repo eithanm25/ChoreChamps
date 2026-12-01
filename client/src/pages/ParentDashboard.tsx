@@ -6,7 +6,7 @@ import type { SafeUser } from '../App';
 import ParentTasksList, { type Task } from '../components/ParentTasksList';
 import ParentRewardsPanel from '../components/ParentRewardsPanel';
 import RecurringTasksPanel from '../components/RecurringTasksPanel';
-import MessageBanner from '../components/MessageBanner';
+import { useNotify } from '../hooks/useNotify';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -60,7 +60,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   const [form, setForm] = useState({ name: '', password: '' });
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [formLoading, setFormLoading] = useState(false);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { notifySuccess, notifyError } = useNotify();
   const [taskForm, setTaskForm] = useState({
     title: '', description: '', basePrice: '', maxBonusPrice: '', assignedToId: '', useAiReview: true,
     isRecurring: false, frequency: 'daily' as TaskFrequency,
@@ -88,7 +88,6 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   }, []);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [showPassword, setShowPassword] = useState(false);
-  const [dashboardMessage, setDashboardMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   // תופס את שם הילד/ה שנוצר/ה ברגע היצירה, כדי שכפתור השיתוף לא יקרא בטעות
   // מה-form החי (שכבר התאפס לאחר ההצלחה, ועלול היה גם להשתנות בין ההוספה לשיתוף)
   const [lastCreatedMember, setLastCreatedMember] = useState<{ name: string } | null>(null);
@@ -200,7 +199,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       }
       // נשמר כאן, לפני איפוס הטופס, כדי שכפתור השיתוף תמיד ידבר על החבר שבאמת נוצר
       setLastCreatedMember({ name: form.name.trim() });
-      setDashboardMessage({ type: 'success', text: `${form.name.trim()} נוסף/ה בהצלחה למערכת` });
+      notifySuccess(`${form.name.trim()} נוסף/ה בהצלחה למערכת`);
       setForm({ name: '', password: '' });
       await refreshMembers();
     } catch (err: unknown) {
@@ -208,7 +207,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setDashboardMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setFormLoading(false);
     }
@@ -218,7 +217,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   const handleDeleteMember = (memberId: string, memberName: string) => {
     // הגנה בפרונט: מניעת מחיקה עצמית
     if (memberId === user.id) {
-      setDashboardMessage({ type: 'error', text: 'אינך יכול למחוק את עצמך מהמערכת!' });
+      notifyError('אינך יכול למחוק את עצמך מהמערכת!');
       return;
     }
 
@@ -236,7 +235,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setDashboardMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     }
   };
 
@@ -249,7 +248,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
     const filesArray = Array.from(e.target.files).slice(0, Math.max(0, remainingSlots));
 
     if (filesArray.length === 0) {
-      setDashboardMessage({ type: 'error', text: `אפשר לצרף עד ${maxReferencePhotos} ${allowReferencePdf ? 'קבצים' : 'תמונות'} ייחוס למשימה` });
+      notifyError(`אפשר לצרף עד ${maxReferencePhotos} ${allowReferencePdf ? 'קבצים' : 'תמונות'} ייחוס למשימה`);
       e.target.value = '';
       return;
     }
@@ -286,7 +285,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       const hours = Number(taskForm.deadlineHours) || 0;
       const minutes = Number(taskForm.deadlineMinutes) || 0;
       if (hours <= 0 && minutes <= 0) {
-        setDashboardMessage({ type: 'error', text: 'יש להזין זמן יעד גדול מאפס (שעות ו/או דקות)' });
+        notifyError('יש להזין זמן יעד גדול מאפס (שעות ו/או דקות)');
         return;
       }
       deadlineTotalMinutes = hours * 60 + minutes;
@@ -324,12 +323,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
 
       const response = await api.post('/api/tasks', formData);
 
-      setSuccessMessage(`המשימה: "${title.trim()}" פורסמה בהצלחה ללוח הביתי! 🎉`);
-
-      // העלמה אוטומטית של ההודעה מהמסך אחרי 4 שניות
-      setTimeout(() => {
-        setSuccessMessage(null);
-      }, 4000);
+      notifySuccess(`המשימה: "${title.trim()}" פורסמה בהצלחה ללוח הביתי! 🎉`);
 
       if (response.data.task) {
         setTasks(prevTasks => [response.data.task, ...prevTasks]);
@@ -354,7 +348,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setDashboardMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setTaskLoading(false);
     }
@@ -381,12 +375,9 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       try {
         const fullText = `${shareData.text}${shareData.url}`;
         await navigator.clipboard.writeText(fullText);
-        setDashboardMessage({
-          type: 'success',
-          text: `📋 הקישור וההודעה המעוצבת הועתקו בהצלחה. מעבירים לוואטסאפ או למייל כדי לשלוח ל-${memberName}.`,
-        });
+        notifySuccess(`📋 הקישור וההודעה המעוצבת הועתקו בהצלחה. מעבירים לוואטסאפ או למייל כדי לשלוח ל-${memberName}.`);
       } catch (err) {
-        setDashboardMessage({ type: 'error', text: 'שגיאה בהעתקת הקישור' + String(err) });
+        notifyError('שגיאה בהעתקת הקישור' + String(err));
       }
     }
   };
@@ -413,14 +404,14 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
         }
       } else {
         await navigator.clipboard.writeText(`${shareData.text}${shareData.url}`);
-        setDashboardMessage({ type: 'success', text: '📋 קישור ההזמנה להורה נוסף הועתק בהצלחה' });
+        notifySuccess('📋 קישור ההזמנה להורה נוסף הועתק בהצלחה');
       }
     } catch (err: unknown) {
       let errorMessage = 'שגיאה ביצירת קישור ההזמנה';
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setDashboardMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setCoParentInviteLoading(false);
     }
@@ -442,10 +433,6 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
     <div className="min-h-screen bg-slate-900 text-white p-4 sm:p-6 text-right font-sans" dir="rtl">
       {confirmDialog}
       <div className="max-w-6xl mx-auto flex flex-col gap-5 sm:gap-6">
-
-        {dashboardMessage && (
-          <MessageBanner type={dashboardMessage.type} text={dashboardMessage.text} onDismiss={() => setDashboardMessage(null)} />
-        )}
 
         {/* ראש הדף - כותרת עליונה */}
         <header className="bg-slate-800/60 backdrop-blur border border-slate-700/60 p-5 sm:p-6 rounded-2xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4 shadow-xl">
@@ -1005,14 +992,6 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                         />
                       </div>
                     </div>
-
-                    {/* באנר הצלחה ויזואלי ומודרני לנייד */}
-                    {successMessage && (
-                      <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold rounded-xl flex items-center gap-2 shadow-lg shadow-emerald-500/5">
-                        <span className="text-base">🚀</span>
-                        <p className="flex-1 leading-tight">{successMessage}</p>
-                      </div>
-                    )}
 
                     <div className="pt-2">
                       <button

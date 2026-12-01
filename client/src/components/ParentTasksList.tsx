@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import type { ChangeEvent, SyntheticEvent } from 'react';
 import axios from 'axios';
 import api from '../services/api';
-import MessageBanner from './MessageBanner';
+import { useNotify } from '../hooks/useNotify';
 import MediaThumbnail from './MediaThumbnail';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
@@ -89,7 +89,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
   const { requestConfirm, confirmDialog } = useConfirmDialog();
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<TaskTab>('unassigned');
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const { notifySuccess, notifyError } = useNotify();
 
   // רשימת הילדים לצורך תיבת הבחירה בעריכה
   const [children, setChildren] = useState<FamilyMember[]>([]);
@@ -166,7 +166,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     }
   };
 
@@ -209,7 +209,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
       // עדכון ויזואלי מהיר של המשימה הספציפית בתוך ה-State של האב
       setTasks(prev => prev.map(t => t.id === editingTaskId ? { ...t, ...updatedTask } : t));
 
-      setMessage({ type: 'success', text: 'המשימה עודכנה בהצלחה' });
+      notifySuccess('המשימה עודכנה בהצלחה');
       // סגירת מצב עריכה
       setEditingTaskId(null);
     } catch (err: unknown) {
@@ -217,7 +217,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setEditLoading(false);
     }
@@ -242,7 +242,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
     if (!reviewingTaskId) return;
 
     if (reviewMode === 'reject' && !rejectionNoteInput.trim()) {
-      setMessage({ type: 'error', text: 'חובה לכתוב לילד מה צריך לתקן' });
+      notifyError('חובה לכתוב לילד מה צריך לתקן');
       return;
     }
 
@@ -257,10 +257,11 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
       const updatedTask = response.data.task;
 
       setTasks(prev => prev.map(t => (t.id === reviewingTaskId ? { ...t, ...updatedTask } : t)));
-      setMessage({
-        type: 'success',
-        text: reviewMode === 'approve' ? 'המשימה אושרה והתשלום זוכה לילד! 🎉' : 'המשימה נשלחה חזרה לילד לתיקון',
-      });
+      // דחיית משימה היא פעולה שקטה בכוונה — הילד רואה אותה חזרה ברשימה שלו
+      // עם ההערה, אין צורך במודל נוסף שההורה צריך לסגור בשביל זה.
+      if (reviewMode === 'approve') {
+        notifySuccess('המשימה אושרה והתשלום זוכה לילד! 🎉');
+      }
       setReviewingTaskId(null);
       setRejectionNoteInput('');
     } catch (err: unknown) {
@@ -268,7 +269,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setReviewLoading(false);
     }
@@ -306,12 +307,6 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
   return (
     <div className="bg-slate-800/40 border border-slate-700/50 p-6 rounded-2xl shadow-xl w-full" dir="rtl">
       {confirmDialog}
-
-      {message && (
-        <div className="mb-4">
-          <MessageBanner type={message.type} text={message.text} onDismiss={() => setMessage(null)} />
-        </div>
-      )}
 
       {/* תפריט הטאבים */}
       <header className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-slate-700/50 pb-4 mb-6">

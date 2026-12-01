@@ -4,7 +4,7 @@ import api from '../services/api';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import RewardCard from './RewardCard';
-import MessageBanner from './MessageBanner';
+import { useNotify } from '../hooks/useNotify';
 import type { RewardDto, RewardCategory } from '../types/reward';
 import type { SafeUser } from '../App';
 
@@ -29,7 +29,7 @@ export default function ChildRewardsStore({ user, balance }: ChildRewardsStorePr
   const [loading, setLoading] = useState(true);
   const [typeTab, setTypeTab] = useState<RewardTypeTab>('collaborative');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const { notifySuccess, notifyError } = useNotify();
 
   const fetchRewards = async () => {
     try {
@@ -57,14 +57,14 @@ export default function ChildRewardsStore({ user, balance }: ChildRewardsStorePr
   const handleContribute = async (rewardId: string, amount: number) => {
     try {
       const response = await api.post(`/api/rewards/${rewardId}/contribute`, { amount });
-      setMessage({ type: 'success', text: response.data.message });
+      notifySuccess(response.data.message);
       await fetchRewards();
     } catch (err: unknown) {
       let errorText = 'שגיאה בשליחת התרומה';
       if (axios.isAxiosError(err)) {
         errorText = err.response?.data?.error || err.message;
       }
-      setMessage({ type: 'error', text: errorText });
+      notifyError(errorText);
       throw err;
     }
   };
@@ -86,8 +86,6 @@ export default function ChildRewardsStore({ user, balance }: ChildRewardsStorePr
 
   return (
     <div className="flex flex-col gap-4 animate-fade-in">
-      {message && <MessageBanner type={message.type} text={message.text} onDismiss={() => setMessage(null)} />}
-
       {/* קפסולה כפולה: אישי מול משותף */}
       <nav className="bg-slate-800/40 p-1 rounded-full ring-1 ring-slate-700/40 flex text-xs font-bold">
         <button

@@ -3,7 +3,7 @@ import type { ChangeEvent, SyntheticEvent } from 'react';
 import axios from 'axios';
 import api from '../services/api';
 import type { SafeUser } from '../App';
-import MessageBanner from '../components/MessageBanner';
+import { useNotify } from '../hooks/useNotify';
 import MediaThumbnail from '../components/MediaThumbnail';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
 import CameraCapture from '../components/CameraCapture';
@@ -83,7 +83,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
   const [submittingTaskId, setSubmittingTaskId] = useState<string | null>(null);
   const [proofDescription, setProofDescription] = useState('');
   const [selectedPhotos, setSelectedPhotos] = useState<File[]>([]);
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const { notifySuccess, notifyError } = useNotify();
   // מצלמה חיה (Free/Premium בלבד) — ראו CameraCapture.tsx לסיבה שזה לא input רגיל
   const [cameraOpen, setCameraOpen] = useState(false);
   // פאנל הגדרות פרופיל (אווטאר, PIN, קוד משפחה) — נפתח מכותרת הדף. אין אפשרות
@@ -154,7 +154,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
       const filesArray = Array.from(e.target.files).slice(0, Math.max(0, remainingSlots));
 
       if (filesArray.length === 0) {
-        setMessage({ type: 'error', text: `אפשר לצרף עד ${maxExecutionPhotos} ${allowPdfUploads ? 'קבצים' : 'תמונות'} למשימה` });
+        notifyError(`אפשר לצרף עד ${maxExecutionPhotos} ${allowPdfUploads ? 'קבצים' : 'תמונות'} למשימה`);
         e.target.value = '';
         return;
       }
@@ -195,12 +195,13 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
     setActionLoading(true);
     try {
       await api.post(`/api/tasks/${taskId}/accept`);
-      setMessage({ type: 'success', text: 'המשימה נלקחה בהצלחה! 🎯' });
+      // חטיפת משימה היא פעולה מהירה וצפויה — המשימה עצמה מופיעה מיד ברשימה
+      // "בתהליך", אין צורך במודל נוסף שהילד צריך לסגור בשביל זה.
       await fetchDashboardData();
     } catch (err: unknown) {
       let msg = 'שגיאה בחטיפת המשימה';
       if (axios.isAxiosError(err)) msg = err.response?.data?.error || err.message;
-      setMessage({ type: 'error', text: msg });
+      notifyError(msg);
     } finally {
       setActionLoading(false);
     }
@@ -246,16 +247,13 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
       setPreviewUrls([]);
       await fetchDashboardData();
 
-      setMessage({
-        type: 'success',
-        text: `🎉 כל הכבוד! "${taskTitle}" נשלחה להורים ומחכה לאישור שלהם`,
-      });
+      notifySuccess(`🎉 כל הכבוד! "${taskTitle}" נשלחה להורים ומחכה לאישור שלהם`);
     } catch (err: unknown) {
       let errorText = 'שגיאה בשליחת המשימה להורים';
       if (axios.isAxiosError(err)) {
         errorText = err.response?.data?.error || err.message;
       }
-      setMessage({ type: 'error', text: errorText });
+      notifyError(errorText);
     } finally {
       setActionLoading(false);
     }
@@ -388,10 +386,6 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
     return (
     <div className="min-h-screen bg-slate-900 text-white p-5 text-right font-sans flex flex-col gap-6" dir="rtl">
       <div className="max-w-4xl w-full mx-auto flex flex-col gap-5">
-        {message && (
-          <MessageBanner type={message.type} text={message.text} onDismiss={() => setMessage(null)} />
-        )}
-
         {/* ראש דף משחקי */}
         <header className="bg-slate-800/50 border border-slate-700/50 p-4 sm:p-5 rounded-2xl flex flex-col gap-3 shadow-xl">
           <div className="w-full">

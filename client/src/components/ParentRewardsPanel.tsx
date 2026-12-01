@@ -6,7 +6,7 @@ import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import RewardCard from './RewardCard';
 import PendingFulfillmentCard from './PendingFulfillmentCard';
-import MessageBanner from './MessageBanner';
+import { useNotify } from '../hooks/useNotify';
 import { searchCatalogItems, type MarketplaceCatalogItem, type StoreName } from '../data/marketplaceCatalog';
 
 /** Hebrew display label per store, for the "רכוש ב-X" comparison buttons. */
@@ -52,7 +52,7 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState(emptyForm);
   const [formLoading, setFormLoading] = useState(false);
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const { notifySuccess, notifyError } = useNotify();
 
   // בורר החיפוש החי של קטלוג המוצרים (מוצג רק כשהקטגוריה היא "מוצר אמיתי מחנות")
   const [catalogQuery, setCatalogQuery] = useState('');
@@ -148,7 +148,7 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
         targetChildId: form.type === 'individual' ? form.targetChildId || undefined : undefined,
       });
 
-      setMessage({ type: 'success', text: `התגמול "${form.title.trim()}" פורסם בהצלחה לחנות! 🎉` });
+      notifySuccess(`התגמול "${form.title.trim()}" פורסם בהצלחה לחנות! 🎉`);
       setForm(emptyForm);
       setSelectedCatalogItem(null);
       setCatalogQuery('');
@@ -158,7 +158,7 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
       if (axios.isAxiosError(err)) {
         errorMessage = err.response?.data?.error || err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setFormLoading(false);
     }
@@ -185,7 +185,7 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
       setRewards(previousRewards);
       let errorMessage = 'שגיאה בסימון התגמול כמומש';
       if (axios.isAxiosError(err)) errorMessage = err.response?.data?.error || err.message;
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setFulfillingIds((prev) => {
         const next = new Set(prev);
@@ -198,12 +198,12 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
   const handleArchive = async (rewardId: string) => {
     try {
       const response = await api.post(`/api/rewards/${rewardId}/archive`);
-      setMessage({ type: 'success', text: response.data.message });
+      notifySuccess(response.data.message);
       await fetchRewards();
     } catch (err: unknown) {
       let errorMessage = 'שגיאה בביטול התגמול';
       if (axios.isAxiosError(err)) errorMessage = err.response?.data?.error || err.message;
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     }
   };
 
@@ -217,8 +217,6 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
 
   return (
     <div className="flex flex-col gap-6 animate-fade-in">
-      {message && <MessageBanner type={message.type} text={message.text} onDismiss={() => setMessage(null)} />}
-
       {/* טופס פרסום תגמול חדש */}
       <section className="bg-gradient-to-b from-slate-800/60 to-slate-900/60 border border-slate-700/60 p-6 rounded-2xl shadow-xl flex flex-col gap-4">
         <h2 className="text-lg font-bold text-slate-300 flex items-center gap-2">

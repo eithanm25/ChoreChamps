@@ -4,8 +4,8 @@ import { Link } from 'react-router-dom';
 import type { SafeUser } from '../App';
 import api from '../services/api';
 import axios from 'axios';
-import MessageBanner from '../components/MessageBanner';
 import GoogleAuthButton from '../components/GoogleAuthButton';
+import { useNotify } from '../hooks/useNotify';
 
 
 interface AuthPageProps {
@@ -22,7 +22,7 @@ export default function AuthPage({ onAuth }: AuthPageProps): React.ReactNode {
   const inviteCode = new URLSearchParams(window.location.search).get('inviteCode');
 
   const [signupForm, setSignupForm] = useState({ name: '', email: '', password: '' });
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const { notifyError } = useNotify();
 
   const handleSignupChange = (e: ChangeEvent<HTMLInputElement>) => {
     const { name, value } = e.target;
@@ -38,7 +38,6 @@ export default function AuthPage({ onAuth }: AuthPageProps): React.ReactNode {
         inviteCode: inviteCode || undefined,
       });
       const { token, user } = response.data;
-      setMessage({ type: 'success', text: 'החשבון נוצר בהצלחה! מתחברים עכשיו...' });
       onAuth(token, user);
     } catch (err: unknown) {
       let errorMessage = 'שגיאה בתקשורת עם השרת';
@@ -47,7 +46,7 @@ export default function AuthPage({ onAuth }: AuthPageProps): React.ReactNode {
       } else if (err instanceof Error) {
         errorMessage = err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     }
   }
 
@@ -78,17 +77,11 @@ export default function AuthPage({ onAuth }: AuthPageProps): React.ReactNode {
         </div>
 
         <main>
-          {message && (
-            <div className="mb-4">
-              <MessageBanner type={message.type} text={message.text} onDismiss={() => setMessage(null)} />
-            </div>
-          )}
-
           {/* התחברות מהירה עם Google — הורים בלבד */}
           <div className="mb-5 flex flex-col gap-3">
             <GoogleAuthButton
               onAuth={onAuth}
-              onError={(text) => setMessage({ type: 'error', text })}
+              onError={notifyError}
               inviteCode={inviteCode}
               mode="signup"
             />

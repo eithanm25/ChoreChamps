@@ -4,8 +4,8 @@ import { Link } from 'react-router-dom';
 import axios from 'axios';
 import api from '../services/api';
 import type { SafeUser } from '../App';
-import MessageBanner from '../components/MessageBanner';
 import GoogleAuthButton from '../components/GoogleAuthButton';
+import { useNotify } from '../hooks/useNotify';
 
 interface LoginProps {
   onAuth: (token: string, user: SafeUser) => void;
@@ -37,8 +37,8 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
   const rememberedUsername = localStorage.getItem('lastUsername') ?? '';
 
   const [mode, setMode] = useState<LoginMode>('family');
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const { notifyError } = useNotify();
 
   // rememberedFamilyCode/rememberedUsername are shown as a *placeholder*
   // hint below (not pre-filled as a real value): a real pre-filled value
@@ -82,7 +82,6 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
       const { token, user } = response.data;
       localStorage.setItem('lastFamilyCode', familyForm.familyCode.trim());
       localStorage.setItem('lastUsername', familyForm.username.trim());
-      setMessage({ type: 'success', text: 'התחברות בוצעה בהצלחה 🎉' });
       onAuth(token, user);
     } catch (err: unknown) {
       let errorMessage = 'קוד המשפחה, השם או ה-PIN שגויים. נסו שוב.';
@@ -91,7 +90,7 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
       } else if (err instanceof Error) {
         errorMessage = err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setLoading(false);
     }
@@ -110,7 +109,6 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
       });
 
       const { token, user } = response.data;
-      setMessage({ type: 'success', text: 'התחברות בוצעה בהצלחה 🎉' });
       onAuth(token, user);
     } catch (err: unknown) {
       let errorMessage = 'אימייל או סיסמה שגויים. נסו שוב.';
@@ -119,7 +117,7 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
       } else if (err instanceof Error) {
         errorMessage = err.message;
       }
-      setMessage({ type: 'error', text: errorMessage });
+      notifyError(errorMessage);
     } finally {
       setLoading(false);
     }
@@ -175,12 +173,6 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
         </div>
 
         <main>
-          {message && (
-            <div className="mb-4">
-              <MessageBanner type={message.type} text={message.text} onDismiss={() => setMessage(null)} />
-            </div>
-          )}
-
           {/* טופס התחברות עם קוד משפחה — ילדים בלבד (הורים, גם נוספים, מתחברים בטאב "הורים") */}
           {mode === 'family' && (
             <form onSubmit={handleFamilyLoginSubmit} className="flex flex-col gap-4 w-full" autoComplete="off">
@@ -243,7 +235,7 @@ export default function Login({ onAuth }: LoginProps): React.ReactNode {
           {mode === 'parent-email' && (
             <>
               <div className="mb-5 flex flex-col gap-3">
-                <GoogleAuthButton onAuth={onAuth} onError={(text) => setMessage({ type: 'error', text })} mode="login" />
+                <GoogleAuthButton onAuth={onAuth} onError={notifyError} mode="login" />
                 <div className="flex items-center gap-3">
                   <div className="h-px flex-1 bg-slate-700/60" />
                   <span className="text-[11px] text-slate-500 font-medium">או עם אימייל וסיסמה</span>

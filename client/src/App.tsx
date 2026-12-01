@@ -13,6 +13,7 @@ import RefundPolicy from './pages/RefundPolicy';
 import SplashScreen from './components/SplashScreen';
 import InstallPwaPrompt from './components/InstallPwaPrompt';
 import RouteLoadingFallback from './components/RouteLoadingFallback';
+import { NotificationProvider } from './contexts/NotificationContext';
 
 // Code-split on purpose: these three are by far the heaviest bundles (task
 // management, reward store, wallet panels, camera capture, the Paddle/
@@ -177,6 +178,7 @@ export default function App(): React.ReactNode {
 
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID} locale="iw">
+    <NotificationProvider>
     {/* הראוטר תמיד מרונדר — כדי שברגע שמסך הפתיחה נעלם לא יהיה שום הבזק של
         תוכן לא מוכן מתחתיו, היעד הנכון כבר מצויר שם מהרגע הראשון. */}
     {showSplash && (
@@ -297,6 +299,7 @@ export default function App(): React.ReactNode {
       </Routes>
       </Suspense>
     </BrowserRouter>
+    </NotificationProvider>
     </GoogleOAuthProvider>
   );
 }

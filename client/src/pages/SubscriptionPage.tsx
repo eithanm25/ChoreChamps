@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { SubscriptionTier } from '../types/family';
 import { openCheckout, priceIdForBilling } from '../services/paddle';
-import MessageBanner from '../components/MessageBanner';
+import { useNotify } from '../hooks/useNotify';
 import PricingComparisonMatrix from '../components/PricingComparisonMatrix';
 import {
   PLANS,
@@ -34,7 +34,7 @@ interface SubscriptionPageProps {
 export default function SubscriptionPage({ currentTier, onClose, familyId, email }: SubscriptionPageProps): React.ReactNode {
   const [billingInterval, setBillingInterval] = useState<BillingInterval>('month');
   const [purchasing, setPurchasing] = useState(false);
-  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const { notifyError } = useNotify();
 
   const freePlan = PLANS.find((plan) => plan.tier === 'free');
   const premiumPlan = PLANS.find((plan) => plan.tier === 'premium');
@@ -42,16 +42,14 @@ export default function SubscriptionPage({ currentTier, onClose, familyId, email
   const selectedBilling = PREMIUM_BILLING_OPTIONS[billingInterval];
 
   const handlePurchase = async () => {
-    setCheckoutError(null);
-
     if (!familyId) {
-      setCheckoutError('לא נמצאה משפחה מחוברת — התחברו מחדש ונסו שוב');
+      notifyError('לא נמצאה משפחה מחוברת — התחברו מחדש ונסו שוב');
       return;
     }
 
     const priceId = priceIdForBilling(billingInterval);
     if (!priceId) {
-      setCheckoutError('התשלומים עדיין לא הוגדרו במערכת — נסו שוב בקרוב');
+      notifyError('התשלומים עדיין לא הוגדרו במערכת — נסו שוב בקרוב');
       return;
     }
 
@@ -59,7 +57,7 @@ export default function SubscriptionPage({ currentTier, onClose, familyId, email
     try {
       await openCheckout({ priceId, familyId, email });
     } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'שגיאה בפתיחת מסך התשלום');
+      notifyError(err instanceof Error ? err.message : 'שגיאה בפתיחת מסך התשלום');
     } finally {
       setPurchasing(false);
     }
@@ -84,10 +82,6 @@ export default function SubscriptionPage({ currentTier, onClose, familyId, email
             ✕
           </button>
         </div>
-
-        {checkoutError && (
-          <MessageBanner type="error" text={checkoutError} onDismiss={() => setCheckoutError(null)} />
-        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
           {/* מסלול חינמי — סטטי, בלי כפתור רכישה */}
