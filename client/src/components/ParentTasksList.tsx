@@ -576,7 +576,7 @@ export default function ParentTasksList({ tasks, setTasks, familyTier, familyId 
                               <div className="text-[11px] font-bold text-indigo-300 bg-indigo-500/5 border border-indigo-500/10 px-2 py-1 rounded-md w-fit">
                                 🎯 ציון מומלץ: {task.submission.aiSummary.recommendedScore}/100
                               </div>
-                              <p className="text-slate-300 text-[11px] leading-relaxed"><strong className="text-slate-400 block mb-0.5">🧐 נימוק:</strong>{task.submission.aiSummary.reasoning}</p>
+                              <div className="text-slate-300 text-[11px] leading-relaxed"><strong className="text-slate-400 block mb-0.5">🧐 נימוק:</strong><p className="whitespace-pre-line max-h-48 overflow-y-auto">{task.submission.aiSummary.reasoning}</p></div>
                               <p className="text-slate-400 text-[10px] italic border-t border-slate-800/60 pt-1.5 mt-0.5">"משוב: {task.submission.aiSummary.summary}"</p>
                             </div>
                           </div>

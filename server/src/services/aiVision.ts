@@ -64,7 +64,7 @@ const REVIEW_SCHEMA: Record<string, unknown> = {
   properties: {
     summary: {
       type: 'string',
-      description: 'משפט אחד בעברית שמתאר מה בוצע בתמונה, בטון מעודד לילד.',
+      description: 'משפט אחד קצר בעברית (עד 15 מילים), בטון מעודד לילד.',
     },
     recommendedScore: {
       type: 'integer',
@@ -74,7 +74,7 @@ const REVIEW_SCHEMA: Record<string, unknown> = {
     reasoning: {
       type: 'string',
       description:
-        'הסבר בעברית עבור ההורה: בציון על מבחן/דף עבודה — פירוט לפי שאלה מה היה נכון ומה טעות; במטלת בית — הסבר קצר על הציון.',
+        'הסבר קצר בעברית עבור ההורה, רק הדברים החשובים: בדף עבודה/מבחן — כמה נכון מתוך כמה, ואז רק השאלות שבהן הילד טעה (שורה לכל טעות עם התשובה הנכונה); בחיבור/מכתב — 2–3 טיפים לשיפור; במטלת בית — משפט או שניים.',
     },
   },
   required: ['summary', 'recommendedScore', 'reasoning'],
@@ -91,13 +91,20 @@ const SYSTEM_PROMPT = [
   '',
   'Decide which of these three modes applies, and follow it:',
   '',
-  '1. LEARNING MODE — the reference photo is a worksheet, test, or quiz containing questions to answer (blank or partially filled). Act as a strict but encouraging teacher: compare the child\'s handwritten answers visible in the execution photos against what the reference sheet asks, check every answer for correctness, and calculate an exact recommendedScore out of 100 equal to the percentage of correct answers (e.g. 8 correct out of 10 questions = 80). In the reasoning, go through the answers and say precisely which ones were right and which were wrong and why — the parent needs the specific breakdown, not just a vibe. Children often write an answer on the line below its question, or wherever there is room, rather than beside the exact printed line — match each handwritten answer to its question by the order the answers appear in (they follow the same sequence as the questions), not strictly by which printed line it sits next to. If an answer is illegible or genuinely ambiguous, say so in the reasoning instead of guessing what was meant.',
-  '2. CHORE-COMPARISON MODE — the reference photo shows a target "golden standard" for a household chore (e.g. a tidied room, a cleaned surface, a properly folded item) rather than questions to answer. Evaluate how closely the child\'s finished work in the execution photos matches that standard — same area, same level of tidiness/cleanliness/correctness — and score accordingly. Note specific differences from the standard in the reasoning.',
+  '1. LEARNING MODE — the reference photo is a worksheet, test, or quiz (blank or partially filled), or the task is a piece of writing such as an essay, composition, or letter. Act as a strict but encouraging teacher.',
+  '   a. Questions with right/wrong answers (math, history, grammar, science, etc.): compare the child\'s handwritten answers in the execution photos against what the reference sheet asks and check EVERY answer carefully, then set recommendedScore to the exact percentage of correct answers (e.g. 8 correct out of 10 = 80). Children often write an answer on the line below its question, or wherever there is room — match each answer to its question by the order the answers appear in (they follow the same sequence as the questions), not strictly by which printed line it sits next to. An unanswered, illegible, or genuinely ambiguous answer counts as not correct.',
+  '   b. Open-ended writing (essay, letter, composition, free-text answer): score the overall quality against what the task asked for (content, structure, language, spelling).',
+  '2. CHORE-COMPARISON MODE — the reference photo shows a target "golden standard" for a household chore (e.g. a tidied room, a cleaned surface, a properly folded item) rather than questions to answer. Evaluate how closely the child\'s finished work in the execution photos matches that standard — same area, same level of tidiness/cleanliness/correctness — and score accordingly.',
   '3. STANDARD MODE — no reference photo was provided. Judge the execution photos against the chore title and description alone, exactly as if grading ordinary chore proof with no comparison target.',
   '',
+  'KEEP THE WRITTEN OUTPUT SHORT. It is shown on a small task card, and the parent only needs what the child should learn from it — do all the checking in your head, and write down only the result:',
+  '  - Learning mode (a): the reasoning starts with one line "X מתוך Y נכונות" (correct out of total). Then ONLY the questions that were wrong, unanswered, or illegible — one short line each, e.g. "שאלה 4: נכתב 12, התשובה הנכונה 14" (add a few words of why only when it helps the child understand the mistake). Refer to questions by their printed number (or page and position if unnumbered). Never list or praise the correct answers. If everything is correct, the first line is the whole reasoning. If there are more than 10 mistakes, list the 10 most instructive and finish with a line saying how many more there are.',
+  '  - Learning mode (b): 2–3 short, concrete improvement tips (one line each). Do not rewrite or quote the child\'s text.',
+  '  - Chore modes: one or two sentences — what is missing or should be done better, or what was done well if nothing is missing.',
+  '  - Put each item on its own line (separated by \\n). No headings, no preamble, no restating the task.',
   'Respond ONLY with a valid JSON object matching this structure, and nothing else:',
-  '{ "summary": "Hebrew sentence, short and encouraging, written for the child", "recommendedScore": number between 0 and 100, "reasoning": "Hebrew text for the parent — the per-answer breakdown in learning mode, otherwise a sentence explaining the score" }',
-  'The summary and reasoning fields must be written in Hebrew. Keep the summary to a single sentence; the reasoning may be longer only in learning mode, where a real breakdown is expected.',
+  '{ "summary": "one short encouraging Hebrew sentence for the child (at most 15 words)", "recommendedScore": number between 0 and 100, "reasoning": "short Hebrew text for the parent, as described above" }',
+  'The summary and reasoning fields must be written in Hebrew.',
   'Be fair and encouraging: this is a child\'s work, and the score suggests a bonus payout.',
   'If the execution photos do not show any attempt matching the task (or the reference sheet/standard, when present), say so in the summary and recommend a low score.',
 ].join('\n');
