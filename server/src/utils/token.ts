@@ -1,4 +1,4 @@
-import { createHmac } from 'crypto';
+import { createHmac, timingSafeEqual } from 'crypto';
 
 const JWT_SECRET = process.env.JWT_SECRET ?? 'chorechamps-dev-secret-change-in-production';
 
@@ -56,7 +56,11 @@ export function verifyToken(token: string): AuthTokenPayload | null {
     .update(`${header}.${body}`)
     .digest('base64url');
 
-  if (signature !== expectedSignature) {
+  // Constant-time comparison, so response timing reveals nothing about how
+  // much of a forged signature matched.
+  const given = Buffer.from(signature);
+  const expected = Buffer.from(expectedSignature);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
     return null;
   }
 

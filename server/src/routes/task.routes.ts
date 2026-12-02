@@ -10,6 +10,7 @@ import {
   requireAuth,
   requireChild,
   requireParent,
+  requireFamily,
 } from '../middleware/auth';
 import { submitLimiter } from '../middleware/rateLimit';
 import { canAcceptTask, canCancelSubmission, childHasPendingTask } from '../services/taskGuardrails';
@@ -1272,6 +1273,7 @@ router.delete(
   '/:id',
   requireAuth,
   requireParent,
+  requireFamily,
   async (req: AuthenticatedRequest, res: Response) => {
     const id = req.params.id as string;
     const parent = req.user!;
@@ -1321,6 +1323,7 @@ router.put(
   '/:id',
   requireAuth,
   requireParent,
+  requireFamily,
   async (req: AuthenticatedRequest, res: Response) => {
     const id = req.params.id as string;
     const parent = req.user!;

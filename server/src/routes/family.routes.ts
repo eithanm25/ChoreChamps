@@ -8,6 +8,7 @@ import {
   AuthenticatedRequest,
   requireAuth,
   requireParent,
+  requireFamily,
 } from '../middleware/auth';
 import { generateInviteCode, generateShortInviteCode, hashPassword } from '../utils/crypto';
 import { signToken } from '../utils/token';
@@ -244,6 +245,7 @@ router.delete(
   '/member/:id',
   requireAuth,
   requireParent,
+  requireFamily,
   async (req: AuthenticatedRequest, res: Response) => {
     const memberId = req.params.id as string;
     const parent = req.user!;

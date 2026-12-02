@@ -59,6 +59,24 @@ export function requireParent(
   next();
 }
 
+/**
+ * Require the caller to belong to a family. Routes that scope a lookup with
+ * `family: { id: user.family?.id }` need this: TypeORM drops an undefined
+ * where-value, so for a user with no family (signed up, never created or
+ * joined one) the family filter would silently disappear.
+ */
+export function requireFamily(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (!req.user?.family?.id) {
+    res.status(400).json({ error: 'יש ליצור משפחה או להצטרף למשפחה קודם' });
+    return;
+  }
+  next();
+}
+
 /** Restrict route to users with role = child. */
 export function requireChild(
   req: AuthenticatedRequest,
