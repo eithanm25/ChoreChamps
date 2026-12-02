@@ -20,6 +20,7 @@ import {
   type ReviewImage,
 } from '../services/aiVision';
 import { compressPhoto } from '../services/imageProcessing';
+import { extractFirstPdfPage } from '../services/pdfPages';
 import {
   uploadObject,
   downloadObject,
@@ -104,23 +105,32 @@ function attachReferencePhotosInBackground(
   });
 }
 
-/** Load stored reference photos as in-memory images for the AI review, skipping PDFs and unreadable objects. */
-async function loadReferenceImages(keys: string[]): Promise<ReviewImage[]> {
-  const images = await Promise.all(
-    keys.map(async (key): Promise<ReviewImage | null> => {
+/**
+ * Load stored files as review material for the AI: images as-is, PDFs cut
+ * down to their first page (see pdfPages.ts). Unreadable or unsupported
+ * objects are skipped — the review proceeds with whatever loaded.
+ */
+async function loadReviewMaterial(keys: string[]): Promise<{ images: ReviewImage[]; documents: Buffer[] }> {
+  const loaded = await Promise.all(
+    keys.map(async (key): Promise<ReviewImage | Buffer | null> => {
       const mediaType = contentTypeForKey(key);
-      if (!mediaType || !isSupportedVisionImage(mediaType)) {
-        return null;
-      }
       try {
-        return { buffer: await downloadObject(key), mediaType };
+        if (mediaType === 'application/pdf') {
+          return await extractFirstPdfPage(await downloadObject(key));
+        }
+        if (mediaType && isSupportedVisionImage(mediaType)) {
+          return { buffer: await downloadObject(key), mediaType };
+        }
       } catch (err) {
-        console.warn(`[tasks] could not load reference photo ${key} for AI review:`, err);
-        return null;
+        console.warn(`[tasks] could not load ${key} for AI review:`, err);
       }
+      return null;
     }),
   );
-  return images.filter((img): img is ReviewImage => img !== null);
+  return {
+    images: loaded.filter((item): item is ReviewImage => item !== null && !Buffer.isBuffer(item)),
+    documents: loaded.filter((item): item is Buffer => Buffer.isBuffer(item)),
+  };
 }
 
 interface SubmissionJob {
@@ -173,12 +183,17 @@ function processSubmissionInBackground(job: SubmissionJob): void {
             executionPhotos.push({ buffer: p.buffer, mediaType: p.contentType });
           }
         }
+        // Proof PDFs are already in R2 (uploaded directly by the browser).
+        const { documents: executionDocuments } = await loadReviewMaterial(pdfKeys);
 
-        if (executionPhotos.length > 0) {
+        if (executionPhotos.length + executionDocuments.length > 0) {
+          const reference = await loadReviewMaterial(task.referencePhotoUrls ?? []);
           // reviewChorePhoto never throws — it returns null when the review is unavailable.
           aiSummary = await reviewChorePhoto({
             executionPhotos,
-            referencePhotos: await loadReferenceImages(task.referencePhotoUrls ?? []),
+            executionDocuments,
+            referencePhotos: reference.images,
+            referenceDocuments: reference.documents,
             title: task.title,
             description: task.description,
           });

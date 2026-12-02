@@ -26,13 +26,21 @@ const MODEL = 'claude-haiku-5-5';
 
 /**
  * Generous enough for adaptive thinking plus the JSON payload — max_tokens caps
- * thinking and response text together, so a tight budget truncates the answer.
- * Haiku thinks at more length than Sonnet did (~2.4K output tokens on a
- * single worksheet), so this leaves room for longer sheets.
+ * thinking and response text together, so a tight budget truncates the answer
+ * (and a truncated answer means no review at all). At high effort Haiku used
+ * ~6K output tokens on a single 18-question worksheet.
  */
-const MAX_TOKENS = 8192;
+const MAX_TOKENS = 16_000;
 
-const REQUEST_TIMEOUT_MS = 60_000;
+/**
+ * Measured on one 18-question handwritten worksheet with a known score of 83,
+ * four runs each: low scored 44–94, medium 44–89, high 78–83. High costs
+ * ~0.35¢ per worksheet review on Haiku — still a fraction of Sonnet at low.
+ */
+const EFFORT: 'low' | 'medium' | 'high' = 'high';
+
+/** High-effort reviews took ~30s; runs in the background, so leave ample headroom. */
+const REQUEST_TIMEOUT_MS = 120_000;
 
 /** Image media types Anthropic vision accepts. */
 export type VisionMediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
@@ -78,6 +86,7 @@ const SYSTEM_PROMPT = [
   'You may receive two kinds of images in the message, each clearly introduced by a text label right before it:',
   '  - A REFERENCE photo the parent uploaded when creating the task (optional — may be absent).',
   '  - One to three EXECUTION photos the child submitted as proof of their work (always present).',
+  'Any of these may arrive as a PDF document instead of a photo (only its first page is included) — treat it exactly like a photo of that page.',
   '',
   'Decide which of these three modes applies, and follow it:',
   '',
@@ -114,8 +123,12 @@ function getClient(): Anthropic | null {
 }
 
 export interface ReviewChorePhotoParams {
-  /** The child's proof photos, already compressed on upload (1–3, at least one required). */
+  /** The child's proof photos, already compressed on upload. At least one photo or document is required. */
   executionPhotos: ReviewImage[];
+  /** The child's proof PDFs (Premium), each already cut down to its first page — see pdfPages.ts. */
+  executionDocuments?: Buffer[];
+  /** The parent's reference PDFs (Premium worksheets), each already cut down to its first page. */
+  referenceDocuments?: Buffer[];
   /**
    * The parent's optional reference/target photo(s) (blank worksheet or
    * "golden standard" chore example) — how many there can be is tier-gated
@@ -130,6 +143,8 @@ export interface ReviewChorePhotoParams {
   model?: string;
   /** Receives the API's token usage for the call (scripts/compareVisionModels.ts uses it to report real per-review cost). */
   onUsage?: (usage: Anthropic.Usage) => void;
+  /** Overrides the default effort (EFFORT above) — for measurement scripts only. */
+  effort?: 'low' | 'medium' | 'high';
 }
 
 /** Build one Anthropic image block from an in-memory image. */
@@ -140,28 +155,44 @@ function buildImageBlock({ buffer, mediaType }: ReviewImage): Anthropic.ImageBlo
   };
 }
 
+/** Build one Anthropic PDF document block from an in-memory (one-page) PDF. */
+function buildDocumentBlock(pdf: Buffer): Anthropic.DocumentBlockParam {
+  return {
+    type: 'document',
+    source: { type: 'base64', media_type: 'application/pdf', data: pdf.toString('base64') },
+  };
+}
+
 /** Keep only images with a media type Anthropic vision accepts. */
 export function isSupportedVisionImage(mediaType: string): mediaType is VisionMediaType {
   return SUPPORTED_MEDIA_TYPES.includes(mediaType);
 }
 
 /**
- * Ask Claude to review 1–3 execution photos (optionally against a reference
- * photo) and recommend a score. Returns null if the review could not be
- * produced for any reason — a review needs at least one execution photo to say
- * anything meaningful. Reference photos are optional and simply omitted if none
- * are usable, with the review proceeding in STANDARD MODE.
+ * Ask Claude to review the child's execution photos/PDF pages (optionally
+ * against the parent's reference photos/PDF pages) and recommend a score.
+ * Returns null if the review could not be produced for any reason — a review
+ * needs at least one execution photo or document to say anything meaningful.
+ * Reference material is optional and simply omitted if none is usable, with
+ * the review proceeding in STANDARD MODE.
  */
 export async function reviewChorePhoto({
   executionPhotos,
+  executionDocuments,
   referencePhotos,
+  referenceDocuments,
   title,
   description,
   model,
   onUsage,
+  effort,
 }: ReviewChorePhotoParams): Promise<AiReview | null> {
-  if (executionPhotos.length === 0) {
-    console.warn('[aiVision] No execution photos provided');
+  const executionBlocks = [
+    ...executionPhotos.map(buildImageBlock),
+    ...(executionDocuments ?? []).map(buildDocumentBlock),
+  ];
+  if (executionBlocks.length === 0) {
+    console.warn('[aiVision] No execution photos or documents provided');
     return null;
   }
 
@@ -171,11 +202,12 @@ export async function reviewChorePhoto({
   }
 
   try {
-    const executionBlocks = executionPhotos.map(buildImageBlock);
+    const content: Array<Anthropic.TextBlockParam | Anthropic.ImageBlockParam | Anthropic.DocumentBlockParam> = [];
 
-    const content: Array<Anthropic.TextBlockParam | Anthropic.ImageBlockParam> = [];
-
-    const referenceBlocks = (referencePhotos ?? []).map(buildImageBlock);
+    const referenceBlocks = [
+      ...(referencePhotos ?? []).map(buildImageBlock),
+      ...(referenceDocuments ?? []).map(buildDocumentBlock),
+    ];
 
     if (referenceBlocks.length > 0) {
       content.push({
@@ -204,10 +236,8 @@ export async function reviewChorePhoto({
       model: model ?? MODEL,
       max_tokens: MAX_TOKENS,
       system: SYSTEM_PROMPT,
-      // Low effort keeps this fast; adaptive thinking stays on, which is
-      // preferred over disabling it on this model.
       output_config: {
-        effort: 'low',
+        effort: effort ?? EFFORT,
         format: { type: 'json_schema', schema: REVIEW_SCHEMA },
       },
       messages: [{ role: 'user', content }],
