@@ -1,0 +1,13 @@
+// Cloudflare Workers static-assets deploy for the client (built by
+// `npm run build --workspace=client`). No Worker script — Cloudflare serves
+// client/dist directly. "single-page-application" sends any unknown path
+// (/parent-dashboard, /login?family=…) to index.html so React Router handles
+// it — the same thing client/vercel.json's rewrite does on Vercel.
+{
+  "name": "chorechamps",
+  "compatibility_date": "2026-06-01",
+  "assets": {
+    "directory": "./client/dist",
+    "not_found_handling": "single-page-application"
+  }
+}
