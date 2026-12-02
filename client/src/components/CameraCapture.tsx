@@ -6,6 +6,8 @@ interface CameraCaptureProps {
   onClose: () => void;
   /** How many more photos are allowed right now — the shutter disables at 0. */
   remainingSlots: number;
+  /** Header text — defaults to the child's proof-photo wording. */
+  title?: string;
 }
 
 /**
@@ -21,7 +23,12 @@ interface CameraCaptureProps {
  * anywhere in this flow, on any platform, so there is nothing for a child to
  * "browse" to an old photo with.
  */
-export default function CameraCapture({ onCapture, onClose, remainingSlots }: CameraCaptureProps): React.ReactNode {
+export default function CameraCapture({
+  onCapture,
+  onClose,
+  remainingSlots,
+  title = 'צילום הוכחה חי',
+}: CameraCaptureProps): React.ReactNode {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [ready, setReady] = useState(false);
@@ -106,7 +113,7 @@ export default function CameraCapture({ onCapture, onClose, remainingSlots }: Ca
       <div className="relative w-full max-w-lg bg-slate-900 rounded-2xl shadow-2xl border border-slate-700 overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
           <span className="text-white font-bold text-sm flex items-center gap-1.5">
-            <span>📷</span> צילום הוכחה חי
+            <span>📷</span> {title}
           </span>
           <button
             type="button"

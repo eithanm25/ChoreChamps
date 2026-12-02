@@ -9,6 +9,7 @@ import RecurringTasksPanel from '../components/RecurringTasksPanel';
 import { useNotify } from '../hooks/useNotify';
 import { compressImageForUpload } from '../utils/compressImage';
 import { splitAndUploadPdfs } from '../utils/directUpload';
+import CameraCapture from '../components/CameraCapture';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -77,6 +78,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   // תמונות/קבצי ייחוס אופציונליים (דף עבודה ריק למבחן, או תקן ניקיון לדוגמה)
   // שההורה מצרף בעת יצירת המשימה — כמות מותרת תלוית-מסלול (ראו MAX_REFERENCE_PHOTOS_BY_TIER)
   const [referencePhotos, setReferencePhotos] = useState<File[]>([]);
+  const [referenceCameraOpen, setReferenceCameraOpen] = useState(false);
   const [referencePhotoPreviews, setReferencePhotoPreviews] = useState<string[]>([]);
   // מנקה את כל ה-blob URLs האחרונים גם אם הרכיב יורד מהמסך באמצע מילוי הטופס
   const referencePhotoPreviewsRef = useRef<string[]>([]);
@@ -258,6 +260,12 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
     setReferencePhotos((prev) => [...prev, ...filesArray]);
     setReferencePhotoPreviews((prev) => [...prev, ...filesArray.map((file) => URL.createObjectURL(file))]);
     e.target.value = '';
+  };
+
+  // תמונת ייחוס שצולמה עכשיו במצלמה החיה — נכנסת לאותה רשימה כמו קובץ שנבחר מהמכשיר
+  const handleReferenceCameraCapture = (file: File) => {
+    setReferencePhotos((prev) => [...prev, file]);
+    setReferencePhotoPreviews((prev) => [...prev, URL.createObjectURL(file)]);
   };
 
   const removeReferencePhoto = (indexToRemove: number) => {
@@ -901,22 +909,41 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                       </p>
 
                       {referencePhotos.length < maxReferencePhotos && (
-                        <label className="w-full py-3 bg-slate-800 hover:bg-slate-700 border border-dashed border-slate-600 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors text-slate-300 font-bold text-sm">
-                          <span>{allowReferencePdf ? '📎' : '📷'}</span>
-                          {referencePhotos.length > 0
-                            ? `הוסיפו עוד (${referencePhotos.length}/${maxReferencePhotos})`
-                            : allowReferencePdf
-                              ? 'העלאת תמונה או קובץ PDF'
-                              : 'העלאת תמונת ייחוס'}
-                          <input
-                            type="file"
-                            accept={allowReferencePdf ? 'image/*,application/pdf' : 'image/*'}
-                            multiple
-                            onChange={handleReferencePhotoChange}
-                            className="hidden"
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="py-3 bg-slate-800 hover:bg-slate-700 border border-dashed border-slate-600 rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors text-slate-300 font-bold text-sm text-center">
+                            <span>📁</span>
+                            {allowReferencePdf ? 'בחירת תמונה או PDF' : 'בחירה מהמכשיר'}
+                            <input
+                              type="file"
+                              accept={allowReferencePdf ? 'image/*,application/pdf' : 'image/*'}
+                              multiple
+                              onChange={handleReferencePhotoChange}
+                              className="hidden"
+                              disabled={taskLoading}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setReferenceCameraOpen(true)}
                             disabled={taskLoading}
-                          />
-                        </label>
+                            className="py-3 bg-slate-800 hover:bg-slate-700 border border-dashed border-slate-600 rounded-xl flex items-center justify-center gap-2 transition-colors text-slate-300 font-bold text-sm disabled:opacity-50"
+                          >
+                            <span>📷</span> צילום עכשיו
+                          </button>
+                        </div>
+                      )}
+                      {referencePhotos.length > 0 && referencePhotos.length < maxReferencePhotos && (
+                        <p className="text-slate-500 text-[11px]">
+                          אפשר להוסיף עוד ({referencePhotos.length}/{maxReferencePhotos})
+                        </p>
+                      )}
+                      {referenceCameraOpen && (
+                        <CameraCapture
+                          title="צילום תמונת ייחוס"
+                          onCapture={handleReferenceCameraCapture}
+                          onClose={() => setReferenceCameraOpen(false)}
+                          remainingSlots={maxReferencePhotos - referencePhotos.length}
+                        />
                       )}
 
                       {referencePhotos.length > 0 && (
