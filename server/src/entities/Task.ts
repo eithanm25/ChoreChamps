@@ -117,13 +117,11 @@ export class Task {
   /**
    * True on every clone generateDueRecurringTasks/buildOccurrenceFromTemplate
    * spawns (never on a template itself, never on a genuinely standalone
-   * task). A clone's `referencePhotoUrls` are the SAME R2 keys as its
-   * template's — copied by reference, not duplicated bytes, to avoid storing
-   * N copies of an identical image across N occurrences — so unlike a
-   * standalone task, a clone's reference photos must survive its own
-   * approval: every sibling occurrence (past and future) is still showing
-   * the same keys. Only deleting the template itself (stopping the series)
-   * retires them — see DELETE /:id's isRecurring branch.
+   * task). Each clone gets its own R2 copy of its template's reference files
+   * (under references/, cleaned up like any task's), while the template's
+   * originals live under recurring/, out of reach of the 30-day lifecycle
+   * rule — see services/referenceFiles.ts. Clones created before that shared
+   * the template's keys; cleanup skips any key another row still uses.
    */
   @Column({ type: 'boolean', default: false })
   isRecurringOccurrence!: boolean;

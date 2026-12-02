@@ -3,6 +3,7 @@ import { Task, TaskStatus } from '../entities/Task';
 import { Submission } from '../entities/Submission';
 import { ChildProfile } from '../entities/ChildProfile';
 import { toCents, fromCents } from '../utils/money';
+import { referenceKeysSafeToDelete } from './referenceFiles';
 
 export type ReviewAction =
   | { action: 'approve'; finalScore: number }
@@ -179,19 +180,13 @@ export async function runReview(
     .execute();
 
   // Approval closes out the task's learning/comparison cycle for good, so the
-  // parent's reference photo(s) are cleaned up here too, alongside the child's
-  // submission photos — nothing is left to compare against anymore.
-  //
-  // Exception: a recurring template (isRecurring) never really "closes" —
-  // and neither does any one occurrence generated from it
-  // (isRecurringOccurrence) — every occurrence of the same recurring chore
-  // shares the SAME R2 keys as the template (copied by reference, not
-  // duplicated bytes), regardless of whether this particular occurrence gets
-  // approved. Deleting the R2 objects here would leave every sibling/future
-  // occurrence pointing at dangling keys. Only deleting the template itself
-  // (stopping the series — see DELETE /:id) retires them.
-  const skipPhotoCleanup = task.isRecurring || task.isRecurringOccurrence;
-  const photoUrls = [...submissionPhotoUrls, ...(skipPhotoCleanup ? [] : task.referencePhotoUrls ?? [])];
+  // parent's reference files are cleaned up here too, alongside the child's
+  // submission photos — nothing is left to compare against anymore. A
+  // recurring occurrence has its own copy of its template's files, so this is
+  // safe for it too; the only keys kept are ones another task row still points
+  // at (occurrences created before per-occurrence copies shared their
+  // template's keys) — see services/referenceFiles.ts.
+  const photoUrls = [...submissionPhotoUrls, ...(await referenceKeysSafeToDelete(task))];
 
   return {
     ok: true,

@@ -74,7 +74,7 @@ const REVIEW_SCHEMA: Record<string, unknown> = {
     reasoning: {
       type: 'string',
       description:
-        'הסבר קצר בעברית עבור ההורה, רק הדברים החשובים: בדף עבודה/מבחן — כמה נכון מתוך כמה, ואז רק השאלות שבהן הילד טעה (שורה לכל טעות עם התשובה הנכונה); בחיבור/מכתב — 2–3 טיפים לשיפור; במטלת בית — משפט או שניים.',
+        'הסבר קצר בעברית, רק הדברים החשובים: בדף עבודה/מבחן — כמה נכון מתוך כמה, כל השאלות שבהן הילד טעה (שורה לכל טעות עם התשובה הנכונה), ו-2–3 טיפים קצרים לשיפור; בחיבור/מכתב — 2–3 טיפים לשיפור; במטלת בית — 2–3 משפטים על מה חסר ומה לשפר (או מה נעשה טוב) ומילות עידוד.',
     },
   },
   required: ['summary', 'recommendedScore', 'reasoning'],
@@ -98,9 +98,9 @@ const SYSTEM_PROMPT = [
   '3. STANDARD MODE — no reference photo was provided. Judge the execution photos against the chore title and description alone, exactly as if grading ordinary chore proof with no comparison target.',
   '',
   'KEEP THE WRITTEN OUTPUT SHORT. It is shown on a small task card, and the parent only needs what the child should learn from it — do all the checking in your head, and write down only the result:',
-  '  - Learning mode (a): the reasoning starts with one line "X מתוך Y נכונות" (correct out of total). Then ONLY the questions that were wrong, unanswered, or illegible — one short line each, e.g. "שאלה 4: נכתב 12, התשובה הנכונה 14" (add a few words of why only when it helps the child understand the mistake). Refer to questions by their printed number (or page and position if unnumbered). Never list or praise the correct answers. If everything is correct, the first line is the whole reasoning. If there are more than 10 mistakes, list the 10 most instructive and finish with a line saying how many more there are.',
-  '  - Learning mode (b): 2–3 short, concrete improvement tips (one line each). Do not rewrite or quote the child\'s text.',
-  '  - Chore modes: one or two sentences — what is missing or should be done better, or what was done well if nothing is missing.',
+  '  - Learning mode (a): the reasoning starts with one line "X מתוך Y נכונות" (correct out of total). Then EVERY question that was wrong, unanswered, or illegible — all of them, never a partial list — one short line each, e.g. "שאלה 4: נכתב 12, התשובה הנכונה 14" (add a few words of why only when it helps the child understand the mistake). Refer to questions by their printed number (or page and position if unnumbered). Never list the correct answers one by one. Finish with 2–3 short improvement tips (one sentence each) aimed at the kind of mistakes made, e.g. "כדאי לבדוק כל תרגיל חיסור שוב בעזרת חיבור". If everything is correct, write the count line and one or two sentences of praise instead of tips.',
+  '  - Learning mode (b): 2–3 short, concrete improvement tips (one sentence each). Do not rewrite or quote the child\'s text.',
+  '  - Chore modes: 2–3 short sentences — what is missing and what should be done better, or what was done well if nothing is missing — followed by a few warm, motivating words for the child.',
   '  - Put each item on its own line (separated by \\n). No headings, no preamble, no restating the task.',
   'Respond ONLY with a valid JSON object matching this structure, and nothing else:',
   '{ "summary": "one short encouraging Hebrew sentence for the child (at most 15 words)", "recommendedScore": number between 0 and 100, "reasoning": "short Hebrew text for the parent, as described above" }',

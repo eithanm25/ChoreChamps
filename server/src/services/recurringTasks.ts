@@ -2,6 +2,50 @@ import { AppDataSource } from '../data-source';
 import { Task, TaskFrequency, TaskStatus } from '../entities/Task';
 import { childHasPendingTask } from './taskGuardrails';
 import { broadcastFamilyUpdate } from './realtime';
+import { deleteObjects } from './storage';
+import {
+  copyReferenceFiles,
+  isRecurringTemplateKey,
+  recurringTemplatePrefix,
+  taskReferencePrefix,
+} from './referenceFiles';
+
+/**
+ * Templates created before template files had their own prefix still point at
+ * keys under references/, which the 30-day lifecycle rule deletes. Copy them
+ * to recurring/ once (runs on the next board load, then never again for that
+ * template). The old keys are left alone: older occurrences may still show
+ * them, and they are cleaned up with those occurrences. A key that is already
+ * gone is simply dropped from the template.
+ */
+async function moveLegacyTemplateFiles(template: Task): Promise<void> {
+  const keys = template.referencePhotoUrls ?? [];
+  if (keys.length === 0 || keys.every(isRecurringTemplateKey)) {
+    return;
+  }
+  const legacy = keys.filter((key) => !isRecurringTemplateKey(key));
+  const moved = await copyReferenceFiles(legacy, recurringTemplatePrefix(template.family.id));
+  const updated = [...keys.filter(isRecurringTemplateKey), ...moved];
+
+  // Compare-and-set on the old value (simple-array is stored comma-joined):
+  // if a concurrent request already migrated this template, keep its result
+  // and discard this request's duplicate copies.
+  const result = await AppDataSource.getRepository(Task)
+    .createQueryBuilder()
+    .update(Task)
+    .set({ referencePhotoUrls: updated.length > 0 ? updated : null })
+    .where('id = :id', { id: template.id })
+    .andWhere('"referencePhotoUrls" = :old', { old: keys.join(',') })
+    .execute();
+
+  if (result.affected) {
+    template.referencePhotoUrls = updated.length > 0 ? updated : null;
+    return;
+  }
+  await deleteObjects(moved);
+  const fresh = await AppDataSource.getRepository(Task).findOne({ where: { id: template.id } });
+  template.referencePhotoUrls = fresh?.referencePhotoUrls ?? null;
+}
 
 const FREQUENCY_INTERVAL_MS: Record<TaskFrequency, number> = {
   [TaskFrequency.DAILY]: 24 * 60 * 60 * 1000,
@@ -21,10 +65,19 @@ const FREQUENCY_INTERVAL_MS: Record<TaskFrequency, number> = {
  * is computed fresh from "now" — never copied from any prior occurrence —
  * which is exactly what lets the same template keep producing occurrences
  * with sensible, independent deadlines indefinitely.
+ *
+ * The occurrence gets its OWN copy of the template's reference files (an
+ * R2-side copy, no download) under references/, so it can be cleaned up like
+ * any normal task when approved, deleted, or expired, while the template's
+ * originals stay safe under recurring/ — see services/referenceFiles.ts.
  */
-export function buildOccurrenceFromTemplate(template: Task): Task {
+export async function buildOccurrenceFromTemplate(template: Task): Promise<Task> {
   const taskRepo = AppDataSource.getRepository(Task);
   const now = Date.now();
+
+  const templateKeys = template.referencePhotoUrls ?? [];
+  const referencePhotoUrls =
+    templateKeys.length > 0 ? await copyReferenceFiles(templateKeys, taskReferencePrefix(template.family.id)) : [];
 
   return taskRepo.create({
     title: template.title,
@@ -35,7 +88,7 @@ export function buildOccurrenceFromTemplate(template: Task): Task {
     family: template.family,
     createdBy: template.createdBy,
     assignedTo: template.assignedTo,
-    referencePhotoUrls: template.referencePhotoUrls,
+    referencePhotoUrls: referencePhotoUrls.length > 0 ? referencePhotoUrls : null,
     useAiReview: template.useAiReview,
     isRecurring: false,
     isRecurringOccurrence: true,
@@ -93,6 +146,8 @@ export async function generateDueRecurringTasks(familyId: string): Promise<void>
   let generatedAny = false;
 
   for (const template of templates) {
+    await moveLegacyTemplateFiles(template);
+
     if (!template.frequency) {
       continue;
     }
@@ -131,7 +186,7 @@ export async function generateDueRecurringTasks(familyId: string): Promise<void>
       continue;
     }
 
-    const clone = buildOccurrenceFromTemplate(template);
+    const clone = await buildOccurrenceFromTemplate(template);
     await taskRepo.save(clone);
     generatedAny = true;
   }

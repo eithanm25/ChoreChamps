@@ -48,7 +48,13 @@ import {
   tierAllowsPdfUploads,
 } from '../utils/subscriptionLimits';
 import multer from 'multer';
-import { In, MoreThanOrEqual } from 'typeorm';
+import { MoreThanOrEqual } from 'typeorm';
+import {
+  copyReferenceFiles,
+  recurringTemplatePrefix,
+  referenceKeysSafeToDelete,
+  taskReferencePrefix,
+} from '../services/referenceFiles';
 
 // Files are held in memory, then compressed and streamed to object storage
 // (Cloudflare R2) — nothing touches the local disk.
@@ -79,27 +85,43 @@ async function storeAllOrNothing(files: Express.Multer.File[], prefix: string): 
 }
 
 /**
- * Stores a new task's reference files after POST /api/tasks has already
- * responded, then points the task row(s) at them. If the parent deleted the
- * task in the meantime the UPDATE matches nothing and the files are removed
- * again. A failed upload leaves the task in place with only its PDFs (already
- * stored at creation) — reference files were optional to begin with.
+ * Stores a new task's reference photos after POST /api/tasks has already
+ * responded, then points the owning task row at them (`ownerPrefix` is
+ * references/ for a normal task, recurring/ for a recurring template). For a
+ * recurring chore, the first occurrence (`occurrenceId`) then gets its own
+ * copy of the photos, alongside the PDF copies it got at creation. If the
+ * parent deleted a task in the meantime its UPDATE matches nothing and the
+ * files are removed again. A failed upload leaves the task in place with only
+ * its PDFs — reference files were optional to begin with.
  */
 function attachReferencePhotosInBackground(
   familyId: string,
-  taskIds: string[],
+  owner: { taskId: string; prefix: string },
   files: Express.Multer.File[],
   pdfKeys: string[],
+  occurrenceId: string | null,
 ): void {
-  runInBackground(`reference photos for ${taskIds.join(',')}`, async () => {
-    const imageKeys = await storeAllOrNothing(files, `references/${familyId}`);
-    const result = await AppDataSource.getRepository(Task).update(
-      { id: In(taskIds) },
-      { referencePhotoUrls: [...pdfKeys, ...imageKeys] },
-    );
+  runInBackground(`reference photos for ${owner.taskId}`, async () => {
+    const taskRepo = AppDataSource.getRepository(Task);
+    const imageKeys = await storeAllOrNothing(files, owner.prefix);
+    const result = await taskRepo.update({ id: owner.taskId }, { referencePhotoUrls: [...pdfKeys, ...imageKeys] });
     if (!result.affected) {
       await deleteObjects(imageKeys);
       return;
+    }
+
+    if (occurrenceId) {
+      const occurrence = await taskRepo.findOne({ where: { id: occurrenceId } });
+      if (occurrence) {
+        const copies = await copyReferenceFiles(imageKeys, taskReferencePrefix(familyId));
+        const updated = await taskRepo.update(
+          { id: occurrenceId },
+          { referencePhotoUrls: [...(occurrence.referencePhotoUrls ?? []), ...copies] },
+        );
+        if (!updated.affected) {
+          await deleteObjects(copies);
+        }
+      }
     }
     broadcastFamilyUpdate(familyId);
   });
@@ -568,7 +590,9 @@ router.post(
       tier: familyTier,
       imageCount: referencePhotoFiles.length,
       maxFiles: MAX_REFERENCE_PHOTOS_BY_TIER[familyTier],
-      finalPrefix: `references/${parent.family.id}`,
+      // A recurring template's files must outlive the 30-day lifecycle rule
+      // on references/ — see services/referenceFiles.ts.
+      finalPrefix: wantsRecurring ? recurringTemplatePrefix(parent.family.id) : taskReferencePrefix(parent.family.id),
     });
     if (!referencePdfKeys) {
       return;
@@ -593,10 +617,11 @@ router.post(
     // a gap where only an invisible config row exists (see
     // buildOccurrenceFromTemplate's docstring).
     let resultTask: Task;
-    // Every row that should end up pointing at the reference files — for a
-    // recurring chore that's the template (future occurrences copy from it)
-    // plus the first occurrence created right now.
-    const createdTaskIds: string[] = [];
+    // The row that owns the reference photos (the template, for a recurring
+    // chore — future occurrences copy from it) and, for a recurring chore,
+    // the first occurrence that needs its own copy of them.
+    let photoOwner: { taskId: string; prefix: string };
+    let firstOccurrenceId: string | null = null;
 
     if (wantsRecurring) {
       const template = taskRepo.create({
@@ -610,10 +635,11 @@ router.post(
       });
       await taskRepo.save(template);
 
-      const firstOccurrence = buildOccurrenceFromTemplate(template);
+      const firstOccurrence = await buildOccurrenceFromTemplate(template);
       await taskRepo.save(firstOccurrence);
       resultTask = firstOccurrence;
-      createdTaskIds.push(template.id, firstOccurrence.id);
+      photoOwner = { taskId: template.id, prefix: recurringTemplatePrefix(parent.family.id) };
+      firstOccurrenceId = firstOccurrence.id;
     } else {
       const task = taskRepo.create({
         ...sharedFields,
@@ -626,7 +652,7 @@ router.post(
       });
       await taskRepo.save(task);
       resultTask = task;
-      createdTaskIds.push(task.id);
+      photoOwner = { taskId: task.id, prefix: taskReferencePrefix(parent.family.id) };
     }
 
     if (assignedChild) {
@@ -639,7 +665,7 @@ router.post(
     res.status(201).json({ task: toTaskDto(resultTask) });
 
     if (referencePhotoFiles.length > 0) {
-      attachReferencePhotosInBackground(parent.family.id, createdTaskIds, referencePhotoFiles, referencePdfKeys);
+      attachReferencePhotosInBackground(parent.family.id, photoOwner, referencePhotoFiles, referencePdfKeys, firstOccurrenceId);
     }
   },
 );
@@ -1271,21 +1297,11 @@ router.delete(
       }
 
       // A 'completed' or 'rejected' task still has a submission row — the DB
-      // cascades that delete, but the proof photo files on disk are ours to clean up.
-      // The parent's reference photo (if any) is cleaned up the same way —
-      // EXCEPT for a recurring template or one of its occurrences
-      // (isRecurring / isRecurringOccurrence): every occurrence of the same
-      // recurring chore shares the same R2 keys, so deleting just one of
-      // them (template or a single clone) must never purge a key a sibling
-      // occurrence is still displaying. Accepted trade-off: those reference
-      // photos become orphaned in storage once nothing points at them
-      // anymore (no automatic cleanup) rather than risk breaking a live
-      // clone — cheap storage cost against a real correctness bug.
-      const skipReferenceCleanup = task.isRecurring || task.isRecurringOccurrence;
-      const photoUrls = [
-        ...(task.submission?.photoUrls ?? []),
-        ...(skipReferenceCleanup ? [] : task.referencePhotoUrls ?? []),
-      ];
+      // cascades that delete, but the proof photo files are ours to clean up.
+      // The task's reference files go too (a recurring template's included —
+      // deleting it stops the series), except any key another task row still
+      // points at (older occurrences shared their template's keys).
+      const photoUrls = [...(task.submission?.photoUrls ?? []), ...(await referenceKeysSafeToDelete(task))];
 
       await taskRepo.remove(task);
       await deleteObjects(photoUrls);

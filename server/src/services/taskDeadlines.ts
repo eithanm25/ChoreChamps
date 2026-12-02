@@ -5,6 +5,7 @@ import { ChildProfile } from '../entities/ChildProfile';
 import { WalletTransaction, WalletTransactionType } from '../entities/WalletTransaction';
 import { toCents, fromCents } from '../utils/money';
 import { deleteObjects } from './storage';
+import { referenceKeysSafeToDelete } from './referenceFiles';
 import { broadcastFamilyUpdate } from './realtime';
 
 /**
@@ -93,14 +94,12 @@ export async function enforceDueDeadlines(familyId: string): Promise<void> {
     }
 
     await taskRepo.delete({ id: task.id });
-    // isRecurringOccurrence: this clone shares its reference photo keys with
-    // every sibling occurrence of the same recurring chore (see
-    // Task.isRecurringOccurrence's docstring) — deleting this one missed
-    // occurrence must never purge a key a sibling is still displaying.
-    if (!task.isRecurringOccurrence && task.referencePhotoUrls && task.referencePhotoUrls.length > 0) {
-      // Best-effort, same contract as every other deleteObjects call site —
-      // the row is already gone either way.
-      await deleteObjects(task.referencePhotoUrls);
+    // Best-effort, same contract as every other deleteObjects call site — the
+    // row is already gone either way. Keys another task row still points at
+    // (older recurring occurrences shared their template's) are kept.
+    const referenceKeys = await referenceKeysSafeToDelete(task);
+    if (referenceKeys.length > 0) {
+      await deleteObjects(referenceKeys);
     }
   }
 
