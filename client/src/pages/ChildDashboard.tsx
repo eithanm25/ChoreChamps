@@ -162,7 +162,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
       return;
     }
 
-    const { accepted, errors } = await checkPdfPageLimits(picked);
+    const { accepted, errors } = await checkPdfPageLimits(picked, selectedPhotos);
     if (errors.length > 0) {
       notifyError(errors.join('\n'));
     }
@@ -318,7 +318,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
         ) : null}
         {allowPdfUploads && (
           <p className="text-indigo-300/80 text-[11px] leading-relaxed text-center">
-            🤖 אפשר לצרף קבצי PDF של עד {MAX_PDF_PAGES} עמודים — ה-AI יקרא כל עמוד.
+            🤖 אפשר לצרף קבצי PDF של עד {MAX_PDF_PAGES} עמודים בסך הכל — ה-AI יקרא כל עמוד.
           </p>
         )}
         {allowPdfUploads ? null : (

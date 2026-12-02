@@ -258,7 +258,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       return;
     }
 
-    const { accepted, errors } = await checkPdfPageLimits(picked);
+    const { accepted, errors } = await checkPdfPageLimits(picked, referencePhotos);
     if (errors.length > 0) {
       notifyError(errors.join('\n'));
     }
@@ -945,7 +945,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                       )}
                       {allowReferencePdf && (
                         <p className="text-indigo-300/80 text-[11px] leading-relaxed">
-                          🤖 בדיקת ה-AI קוראת כל עמוד בקבצי PDF של עד {MAX_PDF_PAGES} עמודים — מספיק לכמעט כל דף עבודה או מבחן.
+                          🤖 בדיקת ה-AI קוראת כל עמוד בקבצי PDF — עד {MAX_PDF_PAGES} עמודים בסך הכל למשימה, מספיק לכמעט כל דף עבודה או מבחן.
                         </p>
                       )}
                       {referenceCameraOpen && (

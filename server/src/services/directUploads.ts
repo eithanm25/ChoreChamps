@@ -22,10 +22,12 @@ import { copyObject, createUploadUrl, deleteObjects, downloadObject, headObject 
 export const MAX_DIRECT_PDF_BYTES = 20 * 1024 * 1024;
 
 /**
- * Longest PDF the AI review will read. Every page costs review time and
- * tokens; nearly every real worksheet is far shorter. The browser checks this
- * before uploading (client/src/utils/pdfPageCount.ts, same number); this
- * server check is the backstop for a client that skipped it.
+ * Most PDF pages one task (parent side) or one submission (child side) may
+ * carry in total, across all its PDFs — the AI review reads every page, and
+ * each page costs review time and tokens; nearly every real worksheet is far
+ * shorter. The browser checks this before uploading
+ * (client/src/utils/pdfPageCount.ts, same number); this server check is the
+ * backstop for a client that skipped it.
  */
 export const MAX_PDF_PAGES = 30;
 
@@ -113,6 +115,7 @@ export async function claimPendingPdfs(
 ): Promise<string[]> {
   const prefix = pendingPrefix(purpose, familyId);
   const claimed: string[] = [];
+  let totalPages = 0;
 
   try {
     for (const key of keys) {
@@ -136,9 +139,10 @@ export async function claimPendingPdfs(
       if (pages === null) {
         throw new DirectUploadError('לא הצלחנו לקרוא את קובץ ה-PDF — ייתכן שהוא פגום. נסו לשמור אותו מחדש כ-PDF ולצרף שוב');
       }
-      if (pages > MAX_PDF_PAGES) {
+      totalPages += pages;
+      if (totalPages > MAX_PDF_PAGES) {
         throw new DirectUploadError(
-          `הקובץ ארוך מדי (${pages} עמודים). כדי שבדיקת ה-AI תהיה מהירה ומדויקת, אפשר לצרף קבצי PDF של עד ${MAX_PDF_PAGES} עמודים`,
+          `קבצי ה-PDF כוללים יחד ${totalPages} עמודים או יותר. כדי שבדיקת ה-AI תהיה מהירה ומדויקת, אפשר לצרף עד ${MAX_PDF_PAGES} עמודים בסך הכל`,
         );
       }
 
