@@ -20,7 +20,7 @@ import {
   type ReviewImage,
 } from '../services/aiVision';
 import { compressPhoto } from '../services/imageProcessing';
-import { extractFirstPdfPage } from '../services/pdfPages';
+import { newPdfReviewBudget, preparePdfForReview } from '../services/pdfPages';
 import {
   uploadObject,
   downloadObject,
@@ -105,32 +105,40 @@ function attachReferencePhotosInBackground(
   });
 }
 
+interface ReviewMaterial {
+  images: ReviewImage[];
+  documents: Buffer[];
+  /** Pages of PDFs left out by the size budget (see pdfPages.ts) — told to the model so it doesn't mark them missing. */
+  omittedPdfPages: number;
+}
+
 /**
- * Load stored files as review material for the AI: images as-is, PDFs cut
- * down to their first page (see pdfPages.ts). Unreadable or unsupported
- * objects are skipped — the review proceeds with whatever loaded.
+ * Load stored files as review material for the AI: images as-is, PDFs with
+ * every page up to one side's budget (see pdfPages.ts). PDFs are read one at
+ * a time so at most one full file sits in memory per job. Unreadable or
+ * unsupported objects are skipped — the review proceeds with whatever loaded.
  */
-async function loadReviewMaterial(keys: string[]): Promise<{ images: ReviewImage[]; documents: Buffer[] }> {
-  const loaded = await Promise.all(
-    keys.map(async (key): Promise<ReviewImage | Buffer | null> => {
-      const mediaType = contentTypeForKey(key);
-      try {
-        if (mediaType === 'application/pdf') {
-          return await extractFirstPdfPage(await downloadObject(key));
+async function loadReviewMaterial(keys: string[]): Promise<ReviewMaterial> {
+  const material: ReviewMaterial = { images: [], documents: [], omittedPdfPages: 0 };
+  const budget = newPdfReviewBudget();
+
+  for (const key of keys) {
+    const mediaType = contentTypeForKey(key);
+    try {
+      if (mediaType === 'application/pdf') {
+        const prepared = await preparePdfForReview(await downloadObject(key), budget);
+        if (prepared) {
+          material.documents.push(prepared.pdf);
+          material.omittedPdfPages += prepared.totalPages - prepared.includedPages;
         }
-        if (mediaType && isSupportedVisionImage(mediaType)) {
-          return { buffer: await downloadObject(key), mediaType };
-        }
-      } catch (err) {
-        console.warn(`[tasks] could not load ${key} for AI review:`, err);
+      } else if (mediaType && isSupportedVisionImage(mediaType)) {
+        material.images.push({ buffer: await downloadObject(key), mediaType });
       }
-      return null;
-    }),
-  );
-  return {
-    images: loaded.filter((item): item is ReviewImage => item !== null && !Buffer.isBuffer(item)),
-    documents: loaded.filter((item): item is Buffer => Buffer.isBuffer(item)),
-  };
+    } catch (err) {
+      console.warn(`[tasks] could not load ${key} for AI review:`, err);
+    }
+  }
+  return material;
 }
 
 interface SubmissionJob {
@@ -184,16 +192,17 @@ function processSubmissionInBackground(job: SubmissionJob): void {
           }
         }
         // Proof PDFs are already in R2 (uploaded directly by the browser).
-        const { documents: executionDocuments } = await loadReviewMaterial(pdfKeys);
+        const proof = await loadReviewMaterial(pdfKeys);
 
-        if (executionPhotos.length + executionDocuments.length > 0) {
+        if (executionPhotos.length + proof.documents.length > 0) {
           const reference = await loadReviewMaterial(task.referencePhotoUrls ?? []);
           // reviewChorePhoto never throws — it returns null when the review is unavailable.
           aiSummary = await reviewChorePhoto({
             executionPhotos,
-            executionDocuments,
+            executionDocuments: proof.documents,
             referencePhotos: reference.images,
             referenceDocuments: reference.documents,
+            omittedPages: { reference: reference.omittedPdfPages, execution: proof.omittedPdfPages },
             title: task.title,
             description: task.description,
           });

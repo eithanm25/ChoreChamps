@@ -28,9 +28,10 @@ const MODEL = 'claude-haiku-5-5';
  * Generous enough for adaptive thinking plus the JSON payload — max_tokens caps
  * thinking and response text together, so a tight budget truncates the answer
  * (and a truncated answer means no review at all). At high effort Haiku used
- * ~6K output tokens on a single 18-question worksheet.
+ * ~6K output tokens on a single 18-question worksheet; multi-page PDFs can
+ * need several times that. Output tokens are only billed when used.
  */
-const MAX_TOKENS = 16_000;
+const MAX_TOKENS = 32_000;
 
 /**
  * Measured on one 18-question handwritten worksheet with a known score of 83,
@@ -39,8 +40,8 @@ const MAX_TOKENS = 16_000;
  */
 const EFFORT: 'low' | 'medium' | 'high' = 'high';
 
-/** High-effort reviews took ~30s; runs in the background, so leave ample headroom. */
-const REQUEST_TIMEOUT_MS = 120_000;
+/** High-effort reviews took ~30s for one page; a 10+10-page PDF review can take minutes. Runs in the background. */
+const REQUEST_TIMEOUT_MS = 300_000;
 
 /** Image media types Anthropic vision accepts. */
 export type VisionMediaType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
@@ -86,7 +87,7 @@ const SYSTEM_PROMPT = [
   'You may receive two kinds of images in the message, each clearly introduced by a text label right before it:',
   '  - A REFERENCE photo the parent uploaded when creating the task (optional — may be absent).',
   '  - One to three EXECUTION photos the child submitted as proof of their work (always present).',
-  'Any of these may arrive as a PDF document instead of a photo (only its first page is included) — treat it exactly like a photo of that page.',
+  'Any of these may arrive as a PDF document instead of a photo, possibly with several pages — treat every page like a photo of that page, and grade across all of them.',
   '',
   'Decide which of these three modes applies, and follow it:',
   '',
@@ -125,10 +126,12 @@ function getClient(): Anthropic | null {
 export interface ReviewChorePhotoParams {
   /** The child's proof photos, already compressed on upload. At least one photo or document is required. */
   executionPhotos: ReviewImage[];
-  /** The child's proof PDFs (Premium), each already cut down to its first page — see pdfPages.ts. */
+  /** The child's proof PDFs (Premium), already fitted to the review's page/size budget — see pdfPages.ts. */
   executionDocuments?: Buffer[];
-  /** The parent's reference PDFs (Premium worksheets), each already cut down to its first page. */
+  /** The parent's reference PDFs (Premium worksheets), already fitted to the review's page/size budget. */
   referenceDocuments?: Buffer[];
+  /** PDF pages left out by that budget, per side — the model is told so it doesn't mark those questions as missing. */
+  omittedPages?: { reference: number; execution: number };
   /**
    * The parent's optional reference/target photo(s) (blank worksheet or
    * "golden standard" chore example) — how many there can be is tier-gated
@@ -181,6 +184,7 @@ export async function reviewChorePhoto({
   executionDocuments,
   referencePhotos,
   referenceDocuments,
+  omittedPages,
   title,
   description,
   model,
@@ -223,25 +227,43 @@ export async function reviewChorePhoto({
     });
     content.push(...executionBlocks);
 
+    const omittedNotes: string[] = [];
+    if (omittedPages?.reference) {
+      omittedNotes.push(
+        `Note: the last ${omittedPages.reference} page(s) of the parent's reference PDF were left out for size — do not count questions from pages you cannot see.`,
+      );
+    }
+    if (omittedPages?.execution) {
+      omittedNotes.push(
+        `Note: the last ${omittedPages.execution} page(s) of the child's PDF were left out for size — do not mark answers on pages you cannot see as missing or wrong; grade only what is visible and mention this in the reasoning.`,
+      );
+    }
+
     content.push({
       type: 'text',
       text: [
         `Chore title: ${title}`,
         `Chore description: ${description}`,
+        ...omittedNotes,
         'Review the attached photo(s) for this task, following the mode rules in your system instructions, and return the JSON object.',
       ].join('\n'),
     });
 
-    const response = await anthropic.messages.create({
-      model: model ?? MODEL,
-      max_tokens: MAX_TOKENS,
-      system: SYSTEM_PROMPT,
-      output_config: {
-        effort: effort ?? EFFORT,
-        format: { type: 'json_schema', schema: REVIEW_SCHEMA },
-      },
-      messages: [{ role: 'user', content }],
-    });
+    // Streamed because a detailed per-question breakdown of a long worksheet
+    // can produce a large response; the SDK refuses non-streaming requests
+    // whose max_tokens implies a very long generation.
+    const response = await anthropic.messages
+      .stream({
+        model: model ?? MODEL,
+        max_tokens: MAX_TOKENS,
+        system: SYSTEM_PROMPT,
+        output_config: {
+          effort: effort ?? EFFORT,
+          format: { type: 'json_schema', schema: REVIEW_SCHEMA },
+        },
+        messages: [{ role: 'user', content }],
+      })
+      .finalMessage();
 
     onUsage?.(response.usage);
 
