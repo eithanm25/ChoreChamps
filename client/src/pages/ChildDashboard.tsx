@@ -6,6 +6,7 @@ import type { SafeUser } from '../App';
 import { useNotify } from '../hooks/useNotify';
 import { compressImageForUpload } from '../utils/compressImage';
 import { splitAndUploadPdfs } from '../utils/directUpload';
+import { checkPdfPageLimits, MAX_PDF_PAGES } from '../utils/pdfPageCount';
 import MediaThumbnail from '../components/MediaThumbnail';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
 import CameraCapture from '../components/CameraCapture';
@@ -150,25 +151,27 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
   usePolling(fetchDashboardData, FALLBACK_POLL_INTERVAL_MS);
   useFamilyRealtime(user.familyId, fetchDashboardData);
 
-  const handlePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) {
-      const remainingSlots = maxExecutionPhotos - selectedPhotos.length;
-      const filesArray = Array.from(e.target.files).slice(0, Math.max(0, remainingSlots));
+  const handlePhotoChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files) return;
+    const remainingSlots = maxExecutionPhotos - selectedPhotos.length;
+    const picked = Array.from(e.target.files).slice(0, Math.max(0, remainingSlots));
+    e.target.value = '';
 
-      if (filesArray.length === 0) {
-        notifyError(`אפשר לצרף עד ${maxExecutionPhotos} ${allowPdfUploads ? 'קבצים' : 'תמונות'} למשימה`);
-        e.target.value = '';
-        return;
-      }
-
-      // שומרים את הקבצים האמיתיים בסטייט
-      setSelectedPhotos(prev => [...prev, ...filesArray]);
-
-      // מייצרים כתובות אינטרנט זמניות בדפדפן רק בשביל ה-Preview הויזואלי
-      const newPreviews = filesArray.map(file => URL.createObjectURL(file));
-      setPreviewUrls(prev => [...prev, ...newPreviews]);
-      e.target.value = '';
+    if (picked.length === 0) {
+      notifyError(`אפשר לצרף עד ${maxExecutionPhotos} ${allowPdfUploads ? 'קבצים' : 'תמונות'} למשימה`);
+      return;
     }
+
+    const { accepted, errors } = await checkPdfPageLimits(picked);
+    if (errors.length > 0) {
+      notifyError(errors.join('\n'));
+    }
+    if (accepted.length === 0) return;
+
+    // שומרים את הקבצים האמיתיים בסטייט
+    setSelectedPhotos(prev => [...prev, ...accepted]);
+    // מייצרים כתובות אינטרנט זמניות בדפדפן רק בשביל ה-Preview הויזואלי
+    setPreviewUrls(prev => [...prev, ...accepted.map(file => URL.createObjectURL(file))]);
   };
 
   // תמונה שצולמה בפועל דרך המצלמה החיה (Free/Premium) — נכנסת לאותו state כמו קובץ שנבחר
@@ -312,7 +315,13 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
               disabled={actionLoading || selectedPhotos.length >= maxExecutionPhotos}
             />
           </label>
-        ) : (
+        ) : null}
+        {allowPdfUploads && (
+          <p className="text-indigo-300/80 text-[11px] leading-relaxed text-center">
+            🤖 אפשר לצרף קבצי PDF של עד {MAX_PDF_PAGES} עמודים — ה-AI יקרא כל עמוד.
+          </p>
+        )}
+        {allowPdfUploads ? null : (
           <>
             {/* אין כאן input type="file" בכלל — ה-capture="environment" של HTML נופל בחזרה
                 לבורר קבצים רגיל בדפדפני דסקטופ (ואף בחלק מהניידים), ולא באמת אוכף מצלמה.

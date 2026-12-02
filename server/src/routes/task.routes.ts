@@ -20,12 +20,12 @@ import {
   type ReviewImage,
 } from '../services/aiVision';
 import { compressPhoto } from '../services/imageProcessing';
-import { newPdfReviewBudget, preparePdfForReview } from '../services/pdfPages';
 import {
   uploadObject,
   downloadObject,
   deleteObjects,
   contentTypeForKey,
+  publicUrlForKey,
 } from '../services/storage';
 import { toTaskDto, toPublicMember } from '../utils/serializers';
 import { notifyTaskApproved, notifyTaskAssigned, notifyTaskOpenForClaim, notifyTaskSubmitted } from '../services/oneSignal';
@@ -107,30 +107,23 @@ function attachReferencePhotosInBackground(
 
 interface ReviewMaterial {
   images: ReviewImage[];
-  documents: Buffer[];
-  /** Pages of PDFs left out by the size budget (see pdfPages.ts) — told to the model so it doesn't mark them missing. */
-  omittedPdfPages: number;
+  /** Public URLs — Anthropic fetches PDFs itself, so they never pass through this server. */
+  pdfUrls: string[];
 }
 
 /**
- * Load stored files as review material for the AI: images as-is, PDFs with
- * every page up to one side's budget (see pdfPages.ts). PDFs are read one at
- * a time so at most one full file sits in memory per job. Unreadable or
- * unsupported objects are skipped — the review proceeds with whatever loaded.
+ * Gather stored files as review material for the AI: images are downloaded
+ * (they're small — compressed on upload), PDFs are passed by public URL.
+ * Unreadable or unsupported objects are skipped — the review proceeds with
+ * whatever loaded.
  */
 async function loadReviewMaterial(keys: string[]): Promise<ReviewMaterial> {
-  const material: ReviewMaterial = { images: [], documents: [], omittedPdfPages: 0 };
-  const budget = newPdfReviewBudget();
-
+  const material: ReviewMaterial = { images: [], pdfUrls: [] };
   for (const key of keys) {
     const mediaType = contentTypeForKey(key);
     try {
       if (mediaType === 'application/pdf') {
-        const prepared = await preparePdfForReview(await downloadObject(key), budget);
-        if (prepared) {
-          material.documents.push(prepared.pdf);
-          material.omittedPdfPages += prepared.totalPages - prepared.includedPages;
-        }
+        material.pdfUrls.push(publicUrlForKey(key));
       } else if (mediaType && isSupportedVisionImage(mediaType)) {
         material.images.push({ buffer: await downloadObject(key), mediaType });
       }
@@ -194,15 +187,14 @@ function processSubmissionInBackground(job: SubmissionJob): void {
         // Proof PDFs are already in R2 (uploaded directly by the browser).
         const proof = await loadReviewMaterial(pdfKeys);
 
-        if (executionPhotos.length + proof.documents.length > 0) {
+        if (executionPhotos.length + proof.pdfUrls.length > 0) {
           const reference = await loadReviewMaterial(task.referencePhotoUrls ?? []);
           // reviewChorePhoto never throws — it returns null when the review is unavailable.
           aiSummary = await reviewChorePhoto({
             executionPhotos,
-            executionDocuments: proof.documents,
+            executionPdfUrls: proof.pdfUrls,
             referencePhotos: reference.images,
-            referenceDocuments: reference.documents,
-            omittedPages: { reference: reference.omittedPdfPages, execution: proof.omittedPdfPages },
+            referencePdfUrls: reference.pdfUrls,
             title: task.title,
             description: task.description,
           });

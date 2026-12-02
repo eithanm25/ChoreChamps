@@ -10,6 +10,7 @@ import { useNotify } from '../hooks/useNotify';
 import { compressImageForUpload } from '../utils/compressImage';
 import { splitAndUploadPdfs } from '../utils/directUpload';
 import CameraCapture from '../components/CameraCapture';
+import { checkPdfPageLimits, MAX_PDF_PAGES } from '../utils/pdfPageCount';
 import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -246,20 +247,25 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
 
   // בחירת תמונות/קבצי ייחוס אופציונליים (דף עבודה/מבחן ריק, או תקן ניקיון לדוגמה)
   // — הכמות המותרת תלוית-מסלול (ראו maxReferencePhotos למטה)
-  const handleReferencePhotoChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleReferencePhotoChange = async (e: ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files) return;
     const remainingSlots = maxReferencePhotos - referencePhotos.length;
-    const filesArray = Array.from(e.target.files).slice(0, Math.max(0, remainingSlots));
+    const picked = Array.from(e.target.files).slice(0, Math.max(0, remainingSlots));
+    e.target.value = '';
 
-    if (filesArray.length === 0) {
+    if (picked.length === 0) {
       notifyError(`אפשר לצרף עד ${maxReferencePhotos} ${allowReferencePdf ? 'קבצים' : 'תמונות'} ייחוס למשימה`);
-      e.target.value = '';
       return;
     }
 
-    setReferencePhotos((prev) => [...prev, ...filesArray]);
-    setReferencePhotoPreviews((prev) => [...prev, ...filesArray.map((file) => URL.createObjectURL(file))]);
-    e.target.value = '';
+    const { accepted, errors } = await checkPdfPageLimits(picked);
+    if (errors.length > 0) {
+      notifyError(errors.join('\n'));
+    }
+    if (accepted.length === 0) return;
+
+    setReferencePhotos((prev) => [...prev, ...accepted]);
+    setReferencePhotoPreviews((prev) => [...prev, ...accepted.map((file) => URL.createObjectURL(file))]);
   };
 
   // תמונת ייחוס שצולמה עכשיו במצלמה החיה — נכנסת לאותה רשימה כמו קובץ שנבחר מהמכשיר
@@ -935,6 +941,11 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                       {referencePhotos.length > 0 && referencePhotos.length < maxReferencePhotos && (
                         <p className="text-slate-500 text-[11px]">
                           אפשר להוסיף עוד ({referencePhotos.length}/{maxReferencePhotos})
+                        </p>
+                      )}
+                      {allowReferencePdf && (
+                        <p className="text-indigo-300/80 text-[11px] leading-relaxed">
+                          🤖 בדיקת ה-AI קוראת כל עמוד בקבצי PDF של עד {MAX_PDF_PAGES} עמודים — מספיק לכמעט כל דף עבודה או מבחן.
                         </p>
                       )}
                       {referenceCameraOpen && (

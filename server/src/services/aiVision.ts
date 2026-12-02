@@ -40,7 +40,7 @@ const MAX_TOKENS = 32_000;
  */
 const EFFORT: 'low' | 'medium' | 'high' = 'high';
 
-/** High-effort reviews took ~30s for one page; a 10+10-page PDF review can take minutes. Runs in the background. */
+/** High-effort reviews took ~30s for one page; a long multi-PDF review can take minutes. Runs in the background. */
 const REQUEST_TIMEOUT_MS = 300_000;
 
 /** Image media types Anthropic vision accepts. */
@@ -126,18 +126,20 @@ function getClient(): Anthropic | null {
 export interface ReviewChorePhotoParams {
   /** The child's proof photos, already compressed on upload. At least one photo or document is required. */
   executionPhotos: ReviewImage[];
-  /** The child's proof PDFs (Premium), already fitted to the review's page/size budget — see pdfPages.ts. */
-  executionDocuments?: Buffer[];
-  /** The parent's reference PDFs (Premium worksheets), already fitted to the review's page/size budget. */
-  referenceDocuments?: Buffer[];
-  /** PDF pages left out by that budget, per side — the model is told so it doesn't mark those questions as missing. */
-  omittedPages?: { reference: number; execution: number };
+  /**
+   * Public URLs of the child's proof PDFs (Premium). Anthropic downloads them
+   * itself, so a PDF never has to pass through (or sit in the memory of) this
+   * server during a review. Page count is limited at upload — see
+   * MAX_PDF_PAGES in services/directUploads.ts.
+   */
+  executionPdfUrls?: string[];
+  /** Public URLs of the parent's reference PDFs (Premium worksheets) — same as executionPdfUrls. */
+  referencePdfUrls?: string[];
   /**
    * The parent's optional reference/target photo(s) (blank worksheet or
    * "golden standard" chore example) — how many there can be is tier-gated
-   * (see subscriptionLimits.ts). Callers pass images only; PDFs are dropped
-   * before this point since the vision call can't read them. Omit or pass an
-   * empty array when the task has no reference photos.
+   * (see subscriptionLimits.ts). Omit or pass an empty array when the task
+   * has no reference photos.
    */
   referencePhotos?: ReviewImage[];
   title: string;
@@ -158,12 +160,9 @@ function buildImageBlock({ buffer, mediaType }: ReviewImage): Anthropic.ImageBlo
   };
 }
 
-/** Build one Anthropic PDF document block from an in-memory (one-page) PDF. */
-function buildDocumentBlock(pdf: Buffer): Anthropic.DocumentBlockParam {
-  return {
-    type: 'document',
-    source: { type: 'base64', media_type: 'application/pdf', data: pdf.toString('base64') },
-  };
+/** Build one Anthropic PDF document block that Anthropic fetches from a public URL. */
+function buildPdfUrlBlock(url: string): Anthropic.DocumentBlockParam {
+  return { type: 'document', source: { type: 'url', url } };
 }
 
 /** Keep only images with a media type Anthropic vision accepts. */
@@ -181,10 +180,9 @@ export function isSupportedVisionImage(mediaType: string): mediaType is VisionMe
  */
 export async function reviewChorePhoto({
   executionPhotos,
-  executionDocuments,
+  executionPdfUrls,
   referencePhotos,
-  referenceDocuments,
-  omittedPages,
+  referencePdfUrls,
   title,
   description,
   model,
@@ -193,7 +191,7 @@ export async function reviewChorePhoto({
 }: ReviewChorePhotoParams): Promise<AiReview | null> {
   const executionBlocks = [
     ...executionPhotos.map(buildImageBlock),
-    ...(executionDocuments ?? []).map(buildDocumentBlock),
+    ...(executionPdfUrls ?? []).map(buildPdfUrlBlock),
   ];
   if (executionBlocks.length === 0) {
     console.warn('[aiVision] No execution photos or documents provided');
@@ -210,7 +208,7 @@ export async function reviewChorePhoto({
 
     const referenceBlocks = [
       ...(referencePhotos ?? []).map(buildImageBlock),
-      ...(referenceDocuments ?? []).map(buildDocumentBlock),
+      ...(referencePdfUrls ?? []).map(buildPdfUrlBlock),
     ];
 
     if (referenceBlocks.length > 0) {
@@ -227,41 +225,31 @@ export async function reviewChorePhoto({
     });
     content.push(...executionBlocks);
 
-    const omittedNotes: string[] = [];
-    if (omittedPages?.reference) {
-      omittedNotes.push(
-        `Note: the last ${omittedPages.reference} page(s) of the parent's reference PDF were left out for size — do not count questions from pages you cannot see.`,
-      );
-    }
-    if (omittedPages?.execution) {
-      omittedNotes.push(
-        `Note: the last ${omittedPages.execution} page(s) of the child's PDF were left out for size — do not mark answers on pages you cannot see as missing or wrong; grade only what is visible and mention this in the reasoning.`,
-      );
-    }
-
     content.push({
       type: 'text',
       text: [
         `Chore title: ${title}`,
         `Chore description: ${description}`,
-        ...omittedNotes,
         'Review the attached photo(s) for this task, following the mode rules in your system instructions, and return the JSON object.',
       ].join('\n'),
     });
+
+    const messages: Anthropic.MessageParam[] = [{ role: 'user', content }];
+    const reviewModel = model ?? MODEL;
 
     // Streamed because a detailed per-question breakdown of a long worksheet
     // can produce a large response; the SDK refuses non-streaming requests
     // whose max_tokens implies a very long generation.
     const response = await anthropic.messages
       .stream({
-        model: model ?? MODEL,
+        model: reviewModel,
         max_tokens: MAX_TOKENS,
         system: SYSTEM_PROMPT,
         output_config: {
           effort: effort ?? EFFORT,
           format: { type: 'json_schema', schema: REVIEW_SCHEMA },
         },
-        messages: [{ role: 'user', content }],
+        messages,
       })
       .finalMessage();
 
