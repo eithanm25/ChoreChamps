@@ -121,6 +121,8 @@ export interface ReviewChorePhotoParams {
   description: string;
   /** Overrides the default model (claude-sonnet-5) — used by scripts/compareVisionModels.ts to A/B a cheaper model against real submissions without duplicating this prompt/schema/image-building logic anywhere. Production callers never pass this. */
   model?: string;
+  /** Receives the API's token usage for the call (scripts/compareVisionModels.ts uses it to report real per-review cost). */
+  onUsage?: (usage: Anthropic.Usage) => void;
 }
 
 /** Build one Anthropic image block from an in-memory image. */
@@ -149,6 +151,7 @@ export async function reviewChorePhoto({
   title,
   description,
   model,
+  onUsage,
 }: ReviewChorePhotoParams): Promise<AiReview | null> {
   if (executionPhotos.length === 0) {
     console.warn('[aiVision] No execution photos provided');
@@ -202,6 +205,8 @@ export async function reviewChorePhoto({
       },
       messages: [{ role: 'user', content }],
     });
+
+    onUsage?.(response.usage);
 
     if (response.stop_reason === 'refusal') {
       console.warn('[aiVision] Model declined to review the photo');

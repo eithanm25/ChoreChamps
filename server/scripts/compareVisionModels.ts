@@ -1,28 +1,29 @@
 /**
  * One-off comparison: for a handful of REAL recent submissions (read-only —
- * no writes to the DB, no wallet/task mutations), print the Sonnet result
- * already stored in the DB (from real production grading, zero extra cost)
- * side by side with a fresh Haiku call on the exact same photos, using the
- * exact same prompt/schema/image-building code path as production
- * (reviewChorePhoto in aiVision.ts, via its new optional `model` override —
- * see that file's docstring). Purpose: decide whether Haiku is cheap enough
- * and still good enough to become the default model for cost control on
- * Premium (see conversation — unlimited-AI abuse risk).
+ * no writes to the DB, no wallet/task mutations), run the production review
+ * (reviewChorePhoto in aiVision.ts — same prompt, schema and image-building
+ * code path) once per candidate model on the exact same photos, and print each
+ * model's score/summary/reasoning plus its measured token usage and cost.
+ * Purpose: decide whether a cheaper model is good enough to become the default.
  *
- * Run: npx ts-node server/scripts/compareVisionModels.ts [count]
+ * Run (from server/): npx ts-node scripts/compareVisionModels.ts [count]
  * (defaults to 5 submissions if no count given)
  *
- * Only reads tasks still in 'completed' or 'rejected' status — an 'approved'
- * task has its photos already deleted from R2 (see taskReview.ts), so there
- * would be nothing left to download.
+ * Every model call is billed. Only reads tasks still in 'completed' or
+ * 'rejected' status — an 'approved' task has its photos already deleted from
+ * R2 (see taskReview.ts), so there would be nothing left to download.
  */
 import { AppDataSource } from '../src/data-source';
 import { Submission } from '../src/entities/Submission';
-import { Task, TaskStatus } from '../src/entities/Task';
+import { TaskStatus } from '../src/entities/Task';
 import { downloadObject, contentTypeForKey } from '../src/services/storage';
 import { reviewChorePhoto, isSupportedVisionImage, type ReviewImage } from '../src/services/aiVision';
 
-const HAIKU_MODEL = 'claude-haiku-4-5-20251001';
+/** USD per million tokens (input, output) — Anthropic first-party list prices. */
+const CANDIDATES: Array<{ model: string; inputPerMTok: number; outputPerMTok: number }> = [
+  { model: 'claude-sonnet-5', inputPerMTok: 2, outputPerMTok: 10 },
+  { model: 'claude-haiku-5-5', inputPerMTok: 0.1, outputPerMTok: 0.5 },
+];
 
 async function loadImages(keys: string[]): Promise<ReviewImage[]> {
   const images = await Promise.all(
@@ -51,17 +52,18 @@ async function main(): Promise<void> {
   const submissions = await AppDataSource.getRepository(Submission)
     .createQueryBuilder('submission')
     .innerJoinAndSelect('submission.task', 'task')
-    .where('submission."aiSummary" IS NOT NULL')
-    .andWhere('task.status IN (:...statuses)', { statuses: [TaskStatus.COMPLETED, TaskStatus.REJECTED] })
+    .where('task.status IN (:...statuses)', { statuses: [TaskStatus.COMPLETED, TaskStatus.REJECTED] })
     .orderBy('submission.submittedAt', 'DESC')
     .limit(count)
     .getMany();
 
   if (submissions.length === 0) {
-    console.log('No gradable submissions found (need status completed/rejected with a stored aiSummary). Nothing to compare.');
+    console.log('No gradable submissions found (need a task still waiting for parent approval, or sent back for fixing). Nothing to compare.');
     await AppDataSource.destroy();
     return;
   }
+
+  const totals = new Map<string, { cost: number; calls: number }>();
 
   for (const [index, submission] of submissions.entries()) {
     const task = submission.task;
@@ -71,39 +73,50 @@ async function main(): Promise<void> {
 
     const executionPhotos = await loadImages(submission.photoUrls);
     const referencePhotos = await loadImages(task.referencePhotoUrls ?? []);
+    console.log(`(${executionPhotos.length} child photo(s), ${referencePhotos.length} reference photo(s))`);
 
     if (executionPhotos.length === 0) {
       console.log('(execution photos already gone from R2 — skipping this one)');
       continue;
     }
 
-    console.log('\n[SONNET — already stored in DB, no new API call]');
-    console.log(`  score: ${submission.aiSummary?.recommendedScore}`);
-    console.log(`  summary: ${submission.aiSummary?.summary}`);
-    console.log(`  reasoning: ${submission.aiSummary?.reasoning}`);
+    for (const candidate of CANDIDATES) {
+      let inputTokens = 0;
+      let outputTokens = 0;
+      const start = Date.now();
+      const result = await reviewChorePhoto({
+        executionPhotos,
+        referencePhotos,
+        title: task.title,
+        description: task.description,
+        model: candidate.model,
+        onUsage: (usage) => {
+          inputTokens = usage.input_tokens;
+          outputTokens = usage.output_tokens;
+        },
+      });
+      const elapsedMs = Date.now() - start;
+      const cost = (inputTokens * candidate.inputPerMTok + outputTokens * candidate.outputPerMTok) / 1_000_000;
 
-    const start = Date.now();
-    const haikuResult = await reviewChorePhoto({
-      executionPhotos,
-      referencePhotos,
-      title: task.title,
-      description: task.description,
-      model: HAIKU_MODEL,
-    });
-    const elapsedMs = Date.now() - start;
+      const total = totals.get(candidate.model) ?? { cost: 0, calls: 0 };
+      totals.set(candidate.model, { cost: total.cost + cost, calls: total.calls + 1 });
 
-    console.log(`\n[HAIKU — fresh call just now, ${elapsedMs}ms]`);
-    if (!haikuResult) {
-      console.log('  (call failed or was refused — see warnings above)');
-    } else {
-      console.log(`  score: ${haikuResult.recommendedScore}`);
-      console.log(`  summary: ${haikuResult.summary}`);
-      console.log(`  reasoning: ${haikuResult.reasoning}`);
+      console.log(`\n[${candidate.model} — ${elapsedMs}ms, ${inputTokens} in / ${outputTokens} out tokens, $${cost.toFixed(4)}]`);
+      if (!result) {
+        console.log('  (call failed or was refused — see warnings above)');
+      } else {
+        console.log(`  score: ${result.recommendedScore}`);
+        console.log(`  summary: ${result.summary}`);
+        console.log(`  reasoning: ${result.reasoning}`);
+      }
     }
   }
 
   console.log(`\n${'='.repeat(70)}`);
-  console.log('Done. Eyeball each pair: is Haiku\'s score/reasoning close enough to Sonnet\'s to trust for real grading?');
+  for (const [model, { cost, calls }] of totals) {
+    console.log(`${model}: average $${(cost / calls).toFixed(4)} per review over ${calls} review(s)`);
+  }
+  console.log('Compare each pair: is the cheaper model\'s score/reasoning close enough to trust for real grading?');
   await AppDataSource.destroy();
 }
 
