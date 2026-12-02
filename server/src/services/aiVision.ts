@@ -17,13 +17,20 @@ import { AiReview } from '../entities/Submission';
  * API key, or a malformed response must not block a child from submitting work.
  */
 
-const MODEL = 'claude-sonnet-5';
+/**
+ * Haiku 5.5 rather than Sonnet 5: in a side-by-side on real submissions
+ * (scripts/compareVisionModels.ts) it matched Sonnet on chores and was no
+ * worse on a handwritten worksheet, at roughly 1/15 of the cost per review.
+ */
+const MODEL = 'claude-haiku-5-5';
 
 /**
  * Generous enough for adaptive thinking plus the JSON payload — max_tokens caps
  * thinking and response text together, so a tight budget truncates the answer.
+ * Haiku thinks at more length than Sonnet did (~2.4K output tokens on a
+ * single worksheet), so this leaves room for longer sheets.
  */
-const MAX_TOKENS = 4096;
+const MAX_TOKENS = 8192;
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
@@ -119,7 +126,7 @@ export interface ReviewChorePhotoParams {
   referencePhotos?: ReviewImage[];
   title: string;
   description: string;
-  /** Overrides the default model (claude-sonnet-5) — used by scripts/compareVisionModels.ts to A/B a cheaper model against real submissions without duplicating this prompt/schema/image-building logic anywhere. Production callers never pass this. */
+  /** Overrides the default model (MODEL above) — used by scripts/compareVisionModels.ts to A/B a cheaper model against real submissions without duplicating this prompt/schema/image-building logic anywhere. Production callers never pass this. */
   model?: string;
   /** Receives the API's token usage for the call (scripts/compareVisionModels.ts uses it to report real per-review cost). */
   onUsage?: (usage: Anthropic.Usage) => void;

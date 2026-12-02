@@ -39,8 +39,15 @@ export default function CameraCapture({ onCapture, onClose, remainingSlots }: Ca
       try {
         // 'ideal' (not 'exact') so a device with only a front camera — most
         // laptops/desktops — still gets a stream instead of failing outright.
+        // Without a resolution hint, browsers default to 640x480, which is too
+        // blurry for the AI to read handwriting on a worksheet; 'ideal' again
+        // means a camera that can't do 1080p just gets its best instead.
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
           audio: false,
         });
         if (cancelled) {

@@ -6,8 +6,9 @@
  * model's score/summary/reasoning plus its measured token usage and cost.
  * Purpose: decide whether a cheaper model is good enough to become the default.
  *
- * Run (from server/): npx ts-node scripts/compareVisionModels.ts [count]
- * (defaults to 5 submissions if no count given)
+ * Run (from server/): npx ts-node scripts/compareVisionModels.ts [count] [familyName]
+ * (defaults to 5 submissions if no count given; familyName is a partial,
+ * case-insensitive match to limit the run to one test family)
  *
  * Every model call is billed. Only reads tasks still in 'completed' or
  * 'rejected' status — an 'approved' task has its photos already deleted from
@@ -45,17 +46,22 @@ async function loadImages(keys: string[]): Promise<ReviewImage[]> {
 
 async function main(): Promise<void> {
   const count = Number(process.argv[2]) || 5;
+  const familyNameFilter = process.argv[3];
 
   await AppDataSource.initialize();
-  console.log(`Connected. Fetching up to ${count} recent gradable submissions...\n`);
+  console.log(
+    `Connected. Fetching up to ${count} recent gradable submissions${familyNameFilter ? ` from family matching "${familyNameFilter}"` : ''}...\n`,
+  );
 
-  const submissions = await AppDataSource.getRepository(Submission)
+  const query = AppDataSource.getRepository(Submission)
     .createQueryBuilder('submission')
     .innerJoinAndSelect('submission.task', 'task')
-    .where('task.status IN (:...statuses)', { statuses: [TaskStatus.COMPLETED, TaskStatus.REJECTED] })
-    .orderBy('submission.submittedAt', 'DESC')
-    .limit(count)
-    .getMany();
+    .innerJoin('task.family', 'family')
+    .where('task.status IN (:...statuses)', { statuses: [TaskStatus.COMPLETED, TaskStatus.REJECTED] });
+  if (familyNameFilter) {
+    query.andWhere('family."familyName" ILIKE :familyName', { familyName: `%${familyNameFilter}%` });
+  }
+  const submissions = await query.orderBy('submission.submittedAt', 'DESC').take(count).getMany();
 
   if (submissions.length === 0) {
     console.log('No gradable submissions found (need a task still waiting for parent approval, or sent back for fixing). Nothing to compare.');
