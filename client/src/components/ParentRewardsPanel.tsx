@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import type { ChangeEvent, SyntheticEvent } from 'react';
 import axios from 'axios';
 import api from '../services/api';
@@ -6,16 +6,10 @@ import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import RewardCard from './RewardCard';
 import PendingFulfillmentCard from './PendingFulfillmentCard';
+import StoreProductPicker from './StoreProductPicker';
 import { useNotify } from '../hooks/useNotify';
-import { searchCatalogItems, type MarketplaceCatalogItem, type StoreName } from '../data/marketplaceCatalog';
-
-/** Hebrew display label per store, for the "רכוש ב-X" comparison buttons. */
-const STORE_LABELS: Record<StoreName, string> = {
-  ebay: 'איביי',
-  aliexpress: 'עלי אקספרס',
-  custom: 'חנות המותג',
-};
-import type { RewardDto, RewardCategory, RewardType } from '../types/reward';
+import { openPurchaseLink } from '../utils/purchaseLink';
+import type { RewardDto, RewardCategory, RewardType, StoreProduct } from '../types/reward';
 
 interface FamilyChild {
   id: string;
@@ -29,14 +23,12 @@ const emptyForm = {
   category: 'household' as RewardCategory,
   type: 'collaborative' as RewardType,
   targetAmount: '',
-  affiliateUrl: '',
-  imageUrl: '',
   targetChildId: '',
 };
 
 /**
- * Parent's rewards workspace: a step-by-step publish form (marketplace items
- * chosen from a live-search catalog picker, never a pasted URL), the active
+ * Parent's rewards workspace: a step-by-step publish form (store products
+ * chosen from a live search of the real product store, never a pasted URL), the active
  * reward catalog, a dedicated fulfillment queue for purchases that still need
  * to be handed over, and a collapsible history of what's already been
  * delivered.
@@ -54,15 +46,14 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
   const [formLoading, setFormLoading] = useState(false);
   const { notifySuccess, notifyError } = useNotify();
 
-  // בורר החיפוש החי של קטלוג המוצרים (מוצג רק כשהקטגוריה היא "מוצר אמיתי מחנות")
-  const [catalogQuery, setCatalogQuery] = useState('');
-  const [selectedCatalogItem, setSelectedCatalogItem] = useState<MarketplaceCatalogItem | null>(null);
+  // המוצר שנבחר מחיפוש החנות (רק כשהקטגוריה היא "מוצר אמיתי מחנות")
+  const [selectedProduct, setSelectedProduct] = useState<StoreProduct | null>(null);
+  // null = עדיין בודקים; false = חנות המוצרים כבויה כרגע
+  const [storeEnabled, setStoreEnabled] = useState<boolean | null>(null);
 
   // ⏳ פרסים ממתינים למימוש: מזהי תגמולים שבתהליך סימון כ"סופק" ברגע זה
   const [fulfillingIds, setFulfillingIds] = useState<Set<string>>(new Set());
   const [historyExpanded, setHistoryExpanded] = useState(false);
-
-  const catalogResults = useMemo(() => searchCatalogItems(catalogQuery), [catalogQuery]);
 
   const fetchRewards = async () => {
     try {
@@ -78,6 +69,12 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
   useEffect(() => {
     const loadInitial = async () => {
       await fetchRewards();
+      try {
+        const statusRes = await api.get<{ enabled: boolean }>('/api/store/status');
+        setStoreEnabled(statusRes.data.enabled);
+      } catch {
+        setStoreEnabled(false);
+      }
       try {
         const membersRes = await api.get('/api/tasks/family-members');
         const allMembers: FamilyChild[] = membersRes.data.members || [];
@@ -95,45 +92,20 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
   const handleInputChange = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
 
-    // מעבר קטגוריה מנקה את בחירת הקטלוג ואת השדות שנבעו ממנה
+    // מעבר קטגוריה מנקה את המוצר שנבחר
     if (name === 'category') {
-      setSelectedCatalogItem(null);
-      setCatalogQuery('');
-      setForm((prev) => ({ ...prev, category: value as RewardCategory, title: '', description: '', imageUrl: '', affiliateUrl: '' }));
+      setSelectedProduct(null);
+      setForm((prev) => ({ ...prev, category: value as RewardCategory }));
       return;
     }
 
     setForm((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleSelectCatalogItem = (item: MarketplaceCatalogItem) => {
-    setSelectedCatalogItem(item);
-    setForm((prev) => ({
-      ...prev,
-      title: item.title,
-      description: item.description,
-      imageUrl: item.imageUrl,
-      // ברירת מחדל: החנות הראשונה ברשימה. ההורה יכול לבחור חנות אחרת
-      // מתוך כפתורי ההשוואה שמופיעים בהמשך (ראו handleChoosePurchaseLink).
-      affiliateUrl: item.purchaseLinks[0]?.url ?? '',
-    }));
-  };
-
-  /** ההורה משווה מחירים בין החנויות הזמינות למוצר ובוחר את הקישור שישמר בפועל עם התגמול. */
-  const handleChoosePurchaseLink = (url: string) => {
-    setForm((prev) => ({ ...prev, affiliateUrl: url }));
-  };
-
-  const handleClearCatalogSelection = () => {
-    setSelectedCatalogItem(null);
-    setCatalogQuery('');
-    setForm((prev) => ({ ...prev, title: '', description: '', imageUrl: '', affiliateUrl: '' }));
-  };
-
   const handleCreate = async (e: SyntheticEvent) => {
     e.preventDefault();
     if (!form.title.trim() || !form.targetAmount) return;
-    if (form.category === 'marketplace' && !selectedCatalogItem) return;
+    if (form.category === 'marketplace' && !selectedProduct) return;
 
     setFormLoading(true);
     try {
@@ -143,15 +115,13 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
         category: form.category,
         type: form.type,
         targetAmount: Number(form.targetAmount),
-        affiliateUrl: form.category === 'marketplace' ? form.affiliateUrl.trim() : undefined,
-        imageUrl: form.category === 'marketplace' ? form.imageUrl.trim() : undefined,
+        productId: form.category === 'marketplace' ? selectedProduct?.productId : undefined,
         targetChildId: form.type === 'individual' ? form.targetChildId || undefined : undefined,
       });
 
       notifySuccess(`התגמול "${form.title.trim()}" פורסם בהצלחה לחנות! 🎉`);
       setForm(emptyForm);
-      setSelectedCatalogItem(null);
-      setCatalogQuery('');
+      setSelectedProduct(null);
       await fetchRewards();
     } catch (err: unknown) {
       let errorMessage = 'שגיאה בפרסום התגמול';
@@ -195,6 +165,16 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
     }
   };
 
+  const handleBuy = async (rewardId: string) => {
+    try {
+      await openPurchaseLink(rewardId);
+    } catch (err: unknown) {
+      let errorMessage = 'לא הצלחנו לפתוח את קישור הרכישה';
+      if (axios.isAxiosError(err)) errorMessage = err.response?.data?.error || err.message;
+      notifyError(errorMessage);
+    }
+  };
+
   const handleArchive = async (rewardId: string) => {
     try {
       const response = await api.post(`/api/rewards/${rewardId}/archive`);
@@ -235,20 +215,36 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
                 disabled={formLoading}
               >
                 <option value="household">🏠 תגמול שווה לילד</option>
-                <option value="marketplace">🛒 מוצר אמיתי מחנות</option>
+                <option value="marketplace" disabled={storeEnabled === false}>
+                  🛒 מוצר אמיתי מחנות{storeEnabled === false ? ' (לא זמין כרגע)' : ''}
+                </option>
               </select>
             </div>
 
-            {form.category === 'household' ? (
+            {form.category === 'marketplace' && (
+              <div className="flex flex-col gap-2">
+                <label className="text-slate-200 text-sm font-medium">בחירת מוצר</label>
+                <StoreProductPicker
+                  selected={selectedProduct}
+                  onSelect={setSelectedProduct}
+                  onClear={() => setSelectedProduct(null)}
+                  disabled={formLoading}
+                />
+              </div>
+            )}
+
+            {(form.category === 'household' || selectedProduct) && (
               <>
                 <div className="flex flex-col gap-1">
-                  <label className="text-slate-200 text-sm font-medium">שם התגמול</label>
+                  <label className="text-slate-200 text-sm font-medium">
+                    {form.category === 'marketplace' ? 'שם התגמול (כך הילדים יראו אותו)' : 'שם התגמול'}
+                  </label>
                   <input
                     type="text"
                     name="title"
                     value={form.title}
                     onChange={handleInputChange}
-                    placeholder="לדוגמה: שעה נוספת פלייסטיישן"
+                    placeholder={form.category === 'marketplace' ? 'לדוגמה: ערכת לגו חדשה' : 'לדוגמה: שעה נוספת פלייסטיישן'}
                     className="w-full px-4 py-2 rounded-lg bg-slate-800 text-white placeholder-slate-500 ring-1 ring-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400 text-sm"
                     required
                     disabled={formLoading}
@@ -267,97 +263,6 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
                   />
                 </div>
               </>
-            ) : (
-              <div className="flex flex-col gap-2">
-                <label className="text-slate-200 text-sm font-medium">בחירת מוצר מהקטלוג</label>
-
-                {selectedCatalogItem ? (
-                  <div className="flex flex-col gap-2.5 p-3 rounded-xl bg-slate-800 ring-1 ring-indigo-500/40">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={selectedCatalogItem.imageUrl}
-                        alt={selectedCatalogItem.title}
-                        className="w-12 h-12 rounded-lg object-cover ring-1 ring-slate-700"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-white text-sm font-bold truncate">{selectedCatalogItem.title}</p>
-                        <p className="text-slate-400 text-[11px] truncate">{selectedCatalogItem.description}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleClearCatalogSelection}
-                        disabled={formLoading}
-                        className="shrink-0 px-3 py-1.5 rounded-full bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-bold transition-all"
-                      >
-                        🔄 שנה מוצר
-                      </button>
-                    </div>
-
-                    {/* השוואת מחירים בין החנויות הזמינות למוצר — לחיצה בוחרת את
-                        הקישור שיישמר בפועל עם התגמול שנוצר */}
-                    {selectedCatalogItem.purchaseLinks.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pr-1">
-                        {selectedCatalogItem.purchaseLinks.map((link) => (
-                          <button
-                            key={`${link.storeName}-${link.url}`}
-                            type="button"
-                            onClick={() => handleChoosePurchaseLink(link.url)}
-                            disabled={formLoading}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-all ${
-                              form.affiliateUrl === link.url
-                                ? 'bg-indigo-500 text-white'
-                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                            }`}
-                          >
-                            רכוש ב{STORE_LABELS[link.storeName]} ב-{link.priceLabel}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <>
-                    <input
-                      type="text"
-                      value={catalogQuery}
-                      onChange={(e) => setCatalogQuery(e.target.value)}
-                      placeholder="🔍 חפש צעצוע, משחק או שובר..."
-                      className="w-full px-4 py-2.5 rounded-lg bg-slate-800 text-white placeholder-slate-500 ring-1 ring-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-400 text-sm"
-                      disabled={formLoading}
-                    />
-
-                    {!catalogQuery.trim() && (
-                      <p className="text-[10px] text-slate-500">✨ מוצרים מומלצים — או התחילו להקליד לחיפוש</p>
-                    )}
-
-                    {catalogResults.length === 0 ? (
-                      <div className="text-center py-4 bg-slate-800/40 rounded-xl text-slate-500 text-xs">
-                        לא נמצאו מוצרים תואמים לחיפוש 🔍
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
-                        {catalogResults.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleSelectCatalogItem(item)}
-                            disabled={formLoading}
-                            className="flex flex-col items-start gap-1.5 p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 ring-1 ring-slate-700 hover:ring-indigo-400 transition-all text-right"
-                          >
-                            <img
-                              src={item.imageUrl}
-                              alt={item.title}
-                              className="w-full h-16 rounded-lg object-cover ring-1 ring-slate-700/60"
-                            />
-                            <span className="text-white text-[11px] font-bold leading-tight">{item.title}</span>
-                            <span className="text-slate-400 text-[10px] leading-snug line-clamp-2">{item.description}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
             )}
           </div>
 
@@ -427,7 +332,7 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
                 formLoading ||
                 !form.title.trim() ||
                 !form.targetAmount ||
-                (form.category === 'marketplace' && !selectedCatalogItem)
+                (form.category === 'marketplace' && !selectedProduct)
               }
               className="w-full py-3 rounded-full bg-gradient-to-r from-violet-500 to-indigo-500 text-white text-sm font-bold shadow-lg hover:from-violet-600 hover:to-indigo-600 transition-all disabled:opacity-50"
             >
@@ -449,6 +354,7 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
                 key={reward.id}
                 reward={reward}
                 onFulfill={() => handleFulfillPurchase(reward.id)}
+                onBuy={() => handleBuy(reward.id)}
                 busy={fulfillingIds.has(reward.id)}
               />
             ))}
@@ -468,7 +374,13 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeRewards.map((reward) => (
-              <RewardCard key={reward.id} reward={reward} mode="parent" onArchive={() => handleArchive(reward.id)} />
+              <RewardCard
+                key={reward.id}
+                reward={reward}
+                mode="parent"
+                onArchive={() => handleArchive(reward.id)}
+                onBuy={() => handleBuy(reward.id)}
+              />
             ))}
           </div>
         )}

@@ -73,6 +73,21 @@ export const submitLimiter = rateLimit({
 });
 
 /**
+ * Product store search (`GET /api/store/search`): each search can cost a
+ * store API call and, for Hebrew words, a small AI translation call. Search
+ * is typed live, so the budget is generous for a parent browsing, tight for
+ * a script. Keyed by user id.
+ */
+export const storeSearchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? 'unauthenticated',
+  message: { error: 'יותר מדי חיפושים בדקה האחרונה. נסו שוב בעוד רגע.' },
+});
+
+/**
  * `POST /api/uploads/pdf-url`: each issued URL lets the caller write up to
  * 20MB into R2, so cap how many a single account can request — generous for
  * a real parent attaching worksheets, tight for a script filling the bucket.

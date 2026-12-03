@@ -1,4 +1,5 @@
 import { Reward, RewardCategory, RewardStatus, RewardType } from '../entities/Reward';
+import { UserRole } from '../entities/User';
 import { toPublicMember, PublicMember } from './serializers';
 import { toCents, fromCents } from './money';
 
@@ -20,7 +21,10 @@ export interface RewardDto {
   totalContributed: string;
   remaining: string;
   progressPercent: number;
-  affiliateUrl: string | null;
+  /** Parents only (always false for children): whether POST /api/store/rewards/:id/purchase-link can return a link. */
+  hasPurchaseLink: boolean;
+  /** Parents only (always null for children): the store product's own title and current price. */
+  product: { title: string; price: string | null; currency: string | null } | null;
   imageUrl: string | null;
   targetChild: PublicMember | null;
   createdBy: PublicMember | null;
@@ -37,8 +41,13 @@ export interface RewardDto {
  * client-safe DTO, computing live funding metrics from the ledger every time
  * — there is no separately-stored "total raised" counter to drift out of
  * sync, the sum of contribution rows is always the source of truth.
+ *
+ * Purchase links and store product details are parent-only: a child sees the
+ * reward's name, photo and coin progress, never a store link or price
+ * (no incentive to visit or buy from the store is ever shown to children).
  */
-export function toRewardDto(reward: Reward): RewardDto {
+export function toRewardDto(reward: Reward, viewerRole: string): RewardDto {
+  const isParent = viewerRole === UserRole.PARENT;
   const targetCents = toCents(reward.targetAmount);
   const contributions = reward.contributions ?? [];
   const totalCents = contributions.reduce((sum, c) => sum + toCents(c.amount), 0);
@@ -54,7 +63,11 @@ export function toRewardDto(reward: Reward): RewardDto {
     totalContributed: fromCents(totalCents),
     remaining: fromCents(Math.max(0, targetCents - totalCents)),
     progressPercent: targetCents > 0 ? Math.min(100, Math.round((totalCents / targetCents) * 100)) : 0,
-    affiliateUrl: reward.affiliateUrl,
+    hasPurchaseLink: isParent && Boolean(reward.productId || reward.affiliateUrl),
+    product:
+      isParent && reward.productId && reward.productTitle
+        ? { title: reward.productTitle, price: reward.productPrice, currency: reward.productCurrency }
+        : null,
     imageUrl: reward.imageUrl,
     targetChild: toPublicMember(reward.targetChild),
     createdBy: toPublicMember(reward.createdBy),

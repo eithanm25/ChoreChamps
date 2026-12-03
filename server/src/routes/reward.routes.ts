@@ -5,6 +5,7 @@ import { createReward, getRewardCatalog, contributeToReward, fulfillReward, arch
 import { toRewardDto } from '../utils/rewardSerializers';
 import { notifyRewardFulfilled, notifyRewardPurchased, notifySharedRewardContribution } from '../services/oneSignal';
 import { broadcastFamilyUpdate } from '../services/realtime';
+import { refreshStaleProductSnapshots } from '../services/storeProducts';
 
 const router = Router();
 
@@ -21,14 +22,13 @@ router.post('/', requireAuth, requireParent, async (req: AuthenticatedRequest, r
     return;
   }
 
-  const { title, description, category, type, targetAmount, affiliateUrl, imageUrl, targetChildId } = req.body as {
+  const { title, description, category, type, targetAmount, productId, targetChildId } = req.body as {
     title?: string;
     description?: string;
     category?: string;
     type?: string;
     targetAmount?: unknown;
-    affiliateUrl?: string;
-    imageUrl?: string;
+    productId?: unknown;
     targetChildId?: string;
   };
 
@@ -49,8 +49,7 @@ router.post('/', requireAuth, requireParent, async (req: AuthenticatedRequest, r
     category,
     type,
     targetAmount: Number(targetAmount),
-    affiliateUrl,
-    imageUrl,
+    productId: typeof productId === 'string' ? productId : null,
     targetChildId,
   });
 
@@ -60,7 +59,7 @@ router.post('/', requireAuth, requireParent, async (req: AuthenticatedRequest, r
   }
 
   broadcastFamilyUpdate(parent.family.id);
-  res.status(201).json({ reward: toRewardDto(outcome.reward) });
+  res.status(201).json({ reward: toRewardDto(outcome.reward, parent.role) });
 });
 
 /**
@@ -79,7 +78,10 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =>
   }
 
   const rewards = await getRewardCatalog(user.family, user);
-  res.json({ rewards: rewards.map(toRewardDto) });
+  res.json({ rewards: rewards.map((reward) => toRewardDto(reward, user.role)) });
+
+  // Keep store product prices/photos current — refreshed after responding.
+  refreshStaleProductSnapshots(user.family.id, rewards);
 });
 
 /**

@@ -5,6 +5,8 @@ interface PendingFulfillmentCardProps {
   reward: RewardDto;
   /** Omit to render the read-only "already fulfilled" variant (history view). */
   onFulfill?: () => Promise<void>;
+  /** Open the product's purchase link — shown while the reward still needs to be bought and handed over. */
+  onBuy?: () => Promise<void>;
   busy?: boolean;
 }
 
@@ -13,7 +15,7 @@ interface PendingFulfillmentCardProps {
  * dashboard's "⏳ פרסים ממתינים למימוש" queue. Also doubles as the read-only
  * card for "✅ היסטוריית פרסים שסופקו" when onFulfill is omitted.
  */
-export default function PendingFulfillmentCard({ reward, onFulfill, busy }: PendingFulfillmentCardProps): React.ReactNode {
+export default function PendingFulfillmentCard({ reward, onFulfill, onBuy, busy }: PendingFulfillmentCardProps): React.ReactNode {
   const [actionLoading, setActionLoading] = useState(false);
   const disabled = busy || actionLoading;
   const isFulfilled = !onFulfill;
@@ -60,14 +62,25 @@ export default function PendingFulfillmentCard({ reward, onFulfill, busy }: Pend
             {reward.fulfilledAt ? ` · ${new Date(reward.fulfilledAt).toLocaleDateString('he-IL')}` : ''}
           </p>
         ) : (
-          <button
-            type="button"
-            onClick={handleClick}
-            disabled={disabled}
-            className="mt-1 w-fit px-4 py-1.5 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 text-white font-black text-[11px] shadow-lg shadow-amber-500/20 hover:from-amber-600 hover:to-orange-600 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {actionLoading ? 'מעדכן...' : '👑 סיפקתי את הפרס לילד!'}
-          </button>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {reward.hasPurchaseLink && onBuy && (
+              <button
+                type="button"
+                onClick={() => onBuy()}
+                className="w-fit px-4 py-1.5 rounded-full bg-slate-700 hover:bg-slate-600 text-white font-bold text-[11px] transition-all"
+              >
+                🛒 לרכישת המוצר
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleClick}
+              disabled={disabled}
+              className="w-fit px-4 py-1.5 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 text-white font-black text-[11px] shadow-lg shadow-amber-500/20 hover:from-amber-600 hover:to-orange-600 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {actionLoading ? 'מעדכן...' : '👑 סיפקתי את הפרס לילד!'}
+            </button>
+          </div>
         )}
       </div>
     </div>

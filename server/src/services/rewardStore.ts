@@ -5,6 +5,7 @@ import { RewardContribution } from '../entities/RewardContribution';
 import { ChildProfile } from '../entities/ChildProfile';
 import { User, UserRole } from '../entities/User';
 import { toCents, fromCents } from '../utils/money';
+import { getProducts, isAffiliateStoreEnabled, type StoreProduct } from './aliexpress';
 
 // ── Spendable balance (stored directly on ChildProfile) ────────────────────
 
@@ -24,8 +25,8 @@ export interface CreateRewardInput {
   category: RewardCategory;
   type: RewardType;
   targetAmount: number;
-  affiliateUrl?: string | null;
-  imageUrl?: string | null;
+  /** Marketplace only: the store product the parent picked from search. */
+  productId?: string | null;
   targetChildId?: string | null;
 }
 
@@ -35,12 +36,13 @@ export type CreateRewardOutcome =
 
 /**
  * Add a reward to the family catalog. Validation depends on category
- * (marketplace requires a real affiliateUrl) and type (individual requires a
- * real child in this family; collaborative must not name one, since it's
- * visible to everyone).
+ * (marketplace requires a product picked from the store, which is looked up
+ * here — the client never supplies product details or links itself) and type
+ * (individual requires a real child in this family; collaborative must not
+ * name one, since it's visible to everyone).
  */
 export async function createReward(input: CreateRewardInput): Promise<CreateRewardOutcome> {
-  const { family, createdBy, title, description, category, type, targetAmount, affiliateUrl, imageUrl, targetChildId } = input;
+  const { family, createdBy, title, description, category, type, targetAmount, productId, targetChildId } = input;
 
   if (!title.trim()) {
     return { ok: false, status: 400, error: 'שם התגמול הוא שדה חובה' };
@@ -49,21 +51,24 @@ export async function createReward(input: CreateRewardInput): Promise<CreateRewa
     return { ok: false, status: 400, error: 'עלות התגמול חייבת להיות מספר חיובי' };
   }
 
-  let normalizedAffiliateUrl: string | null = null;
+  let product: StoreProduct | null = null;
   if (category === RewardCategory.MARKETPLACE) {
-    const trimmed = affiliateUrl?.trim();
-    if (!trimmed) {
-      return { ok: false, status: 400, error: 'תגמול משיווק (Marketplace) חייב לכלול קישור למוצר' };
+    if (!isAffiliateStoreEnabled()) {
+      return { ok: false, status: 503, error: 'חנות המוצרים אינה זמינה כרגע. אפשר לפרסם בינתיים תגמול מהבית 🏠' };
+    }
+    if (!productId || !/^\d+$/.test(productId)) {
+      return { ok: false, status: 400, error: 'יש לבחור מוצר מתוך החיפוש' };
     }
     try {
-      new URL(trimmed);
-    } catch {
-      return { ok: false, status: 400, error: 'קישור המוצר אינו תקין' };
+      product = (await getProducts([productId])).get(productId) ?? null;
+    } catch (err) {
+      console.error('[rewardStore] product lookup failed:', err instanceof Error ? err.message : err);
+      return { ok: false, status: 502, error: 'לא הצלחנו לטעון את פרטי המוצר כרגע. נסו שוב בעוד רגע.' };
     }
-    normalizedAffiliateUrl = trimmed;
+    if (!product) {
+      return { ok: false, status: 404, error: 'המוצר הזה כבר לא זמין. נסו לבחור מוצר אחר.' };
+    }
   }
-
-  const normalizedImageUrl = imageUrl?.trim() || null;
 
   let targetChild: User | null = null;
   if (type === RewardType.INDIVIDUAL) {
@@ -89,8 +94,13 @@ export async function createReward(input: CreateRewardInput): Promise<CreateRewa
     category,
     type,
     targetAmount: targetAmount.toFixed(2),
-    affiliateUrl: normalizedAffiliateUrl,
-    imageUrl: normalizedImageUrl,
+    affiliateUrl: null,
+    imageUrl: product?.imageUrl ?? null,
+    productId: product?.productId ?? null,
+    productTitle: product?.title ?? null,
+    productPrice: product?.price ?? null,
+    productCurrency: product?.currency ?? null,
+    productSyncedAt: product ? new Date() : null,
     targetChild,
     createdBy,
     status: RewardStatus.ACTIVE,

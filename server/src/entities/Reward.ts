@@ -14,7 +14,7 @@ import { RewardContribution } from './RewardContribution';
 export enum RewardCategory {
   /** Free, non-tangible perks a parent creates (screen time, choosing Friday's movie). Costs the family nothing. */
   HOUSEHOLD = 'household',
-  /** Real-world products with a tracked affiliateUrl — how ChoreChamps monetizes. */
+  /** Real-world products from the product store (affiliate-tracked) — how ChoreChamps monetizes. */
   MARKETPLACE = 'marketplace',
 }
 
@@ -77,13 +77,45 @@ export class Reward {
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   targetAmount!: string;
 
-  /** Tracked affiliate/purchase link — marketplace rewards only, required there. */
+  /**
+   * Purchase link. For a store product (productId set) this is the tracking
+   * link AliExpress generated, cached here and regenerated when older than
+   * AFFILIATE_LINK_MAX_AGE (see routes/store.routes.ts); it is only ever
+   * handed to a parent. Rewards created before the real store hold a plain
+   * search link here instead.
+   */
   @Column({ type: 'varchar', length: 1024, nullable: true })
   affiliateUrl!: string | null;
 
-  /** Product image — marketplace rewards only, bound automatically from the parent's catalog picker selection. */
+  /** When affiliateUrl was generated — store products only. */
+  @Column({ type: 'timestamp', nullable: true })
+  affiliateUrlCreatedAt!: Date | null;
+
+  /** Product image (hotlinked from the store, never copied) — marketplace rewards only. */
   @Column({ type: 'varchar', length: 1024, nullable: true })
   imageUrl!: string | null;
+
+  /**
+   * Store product snapshot — set when the reward was created from the real
+   * product store, refreshed from the store at most once a day
+   * (services/storeProducts.ts). Null on household rewards and on rewards
+   * created before the real store existed. Deleted with purgeStoreData().
+   */
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  productId!: string | null;
+
+  /** The product's title exactly as the store returns it — shown next to the parent's own reward name. */
+  @Column({ type: 'text', nullable: true })
+  productTitle!: string | null;
+
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  productPrice!: string | null;
+
+  @Column({ type: 'varchar', length: 8, nullable: true })
+  productCurrency!: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  productSyncedAt!: Date | null;
 
   /** The one child this reward is for — individual rewards only. Always null for collaborative (visible to every child). */
   @Column({ type: 'uuid', nullable: true })

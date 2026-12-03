@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { RewardDto } from '../types/reward';
+import { formatProductPrice, type RewardDto } from '../types/reward';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 
 interface RewardCardProps {
@@ -15,6 +15,8 @@ interface RewardCardProps {
   onFulfill?: () => Promise<void>;
   /** Parent mode only. */
   onArchive?: () => Promise<void>;
+  /** Parent mode only: open the product's purchase link. */
+  onBuy?: () => Promise<void>;
   busy?: boolean;
 }
 
@@ -31,6 +33,7 @@ export default function RewardCard({
   onContribute,
   onFulfill,
   onArchive,
+  onBuy,
   busy,
 }: RewardCardProps): React.ReactNode {
   const [contributeAmount, setContributeAmount] = useState('');
@@ -135,15 +138,23 @@ export default function RewardCard({
         )}
       </div>
 
-      {reward.category === 'marketplace' && reward.affiliateUrl && mode === 'parent' && (
-        <a
-          href={reward.affiliateUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[10px] text-indigo-400 hover:text-indigo-300 underline break-all"
+      {mode === 'parent' && reward.product && (
+        <p className="text-[10px] text-slate-500 leading-snug line-clamp-2">
+          {reward.product.title}
+          {reward.product.price && (
+            <span className="text-emerald-400 font-bold"> · {formatProductPrice(reward.product.price, reward.product.currency)}</span>
+          )}
+        </p>
+      )}
+
+      {mode === 'parent' && reward.hasPurchaseLink && onBuy && (
+        <button
+          type="button"
+          onClick={() => onBuy()}
+          className="w-fit text-[11px] font-bold text-indigo-300 hover:text-indigo-200 underline underline-offset-2"
         >
-          🔗 קישור למוצר
-        </a>
+          🛒 לצפייה במוצר ולרכישה
+        </button>
       )}
 
       {isCollaborative ? (
