@@ -196,6 +196,9 @@ const BLOCKED_TERMS = [
   // adult
   'sex', 'sexy', 'erotic', 'adult toy', 'porn', 'lingerie', 'fetish', 'bdsm', 'condom',
   'סקס', 'סקסי', 'ארוטי', 'ארוטית', 'פורנו', 'הלבשה תחתונה', 'פטיש', 'קונדום',
+  // underwear / swimwear modelled by adults — not for a children's store
+  'underwear', 'panties', 'panty', 'bra', 'bras', 'thong', 'bikini', 'briefs', 'boxer briefs', 'nightwear', 'pajamas', 'pyjamas',
+  'תחתונים', 'תחתון', 'חזייה', 'חזיות', 'חוטיני', 'ביקיני', 'פיג׳מה', 'פיג\'מה', 'פיגמה', 'בגדי לילה', 'בגד ים',
   // gambling
   'gambling', 'casino', 'poker chip', 'slot machine', 'הימורים', 'קזינו', 'פוקר',
   // drugs
