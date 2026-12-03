@@ -99,6 +99,7 @@ export async function createReward(input: CreateRewardInput): Promise<CreateRewa
     productId: product?.productId ?? null,
     productTitle: product?.title ?? null,
     productPrice: product?.price ?? null,
+    productBasePrice: product?.price ?? null,
     productCurrency: product?.currency ?? null,
     productSyncedAt: product ? new Date() : null,
     targetChild,
@@ -149,8 +150,11 @@ export type ContributeOutcome =
       remaining: string;
       completed: boolean;
       /** For the caller to fire the right push notification without a second query. */
+      rewardId: string;
       rewardTitle: string;
       rewardType: RewardType;
+      /** A store product the parent now needs to order. */
+      isStoreProduct: boolean;
     }
   | { ok: false; status: number; error: string };
 
@@ -274,8 +278,10 @@ export async function contributeToReward(
       targetAmount: reward.targetAmount,
       remaining: fromCents(Math.max(0, targetCents - totalCents)),
       completed,
+      rewardId: reward.id,
       rewardTitle: reward.title,
       rewardType: reward.type,
+      isStoreProduct: reward.category === RewardCategory.MARKETPLACE && !!(reward.productId || reward.affiliateUrl),
     };
   });
 }

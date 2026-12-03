@@ -81,6 +81,17 @@ export async function getPurchaseLink(rewardId: string, familyId: string): Promi
   if (!reward) {
     return { ok: false, status: 404, error: 'התגמול לא נמצא' };
   }
+  const outcome = await resolvePurchaseLink(reward);
+  if (outcome.ok) {
+    // The parent pressed buy — no "still waiting to be ordered" reminder needed (services/rewardAlerts.ts).
+    await repo.update({ id: reward.id }, { purchaseLinkOpenedAt: new Date() });
+  }
+  return outcome;
+}
+
+async function resolvePurchaseLink(reward: Reward): Promise<PurchaseLinkOutcome> {
+  const repo = AppDataSource.getRepository(Reward);
+  const familyId = reward.familyId;
 
   if (!reward.productId) {
     return reward.affiliateUrl
@@ -126,6 +137,8 @@ export async function purgeStoreData(): Promise<number> {
       productPrice: null,
       productCurrency: null,
       productSyncedAt: null,
+      productBasePrice: null,
+      priceAlertPrice: null,
       imageUrl: null,
       affiliateUrl: null,
       affiliateUrlCreatedAt: null,

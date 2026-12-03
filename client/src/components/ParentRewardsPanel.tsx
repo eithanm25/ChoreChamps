@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { ChangeEvent, SyntheticEvent } from 'react';
 import axios from 'axios';
 import api from '../services/api';
@@ -37,9 +37,14 @@ const emptyForm = {
 interface ParentRewardsPanelProps {
   /** For subscribing to this family's realtime "something changed" channel. */
   familyId?: string | null;
+  /** A reward to scroll to and highlight once loaded (opened from a notification). */
+  focusRewardId?: string | null;
 }
 
-export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps): React.ReactNode {
+const FOCUS_HIGHLIGHT_CLASSES = ['ring-2', 'ring-amber-400', 'ring-offset-2', 'ring-offset-slate-900'];
+const FOCUS_HIGHLIGHT_MS = 4000;
+
+export default function ParentRewardsPanel({ familyId, focusRewardId }: ParentRewardsPanelProps): React.ReactNode {
   const [rewards, setRewards] = useState<RewardDto[]>([]);
   const [children, setChildren] = useState<FamilyChild[]>([]);
   const [loading, setLoading] = useState(true);
@@ -88,6 +93,19 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
     };
     loadInitial();
   }, []);
+
+  // התראה פתחה את האפליקציה על תגמול מסוים — גוללים אליו ומדגישים אותו לרגע (פעם אחת)
+  const focusHandled = useRef(false);
+  useEffect(() => {
+    if (loading || !focusRewardId || focusHandled.current) return;
+    focusHandled.current = true;
+    const el = document.getElementById(`reward-${focusRewardId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add(...FOCUS_HIGHLIGHT_CLASSES);
+    const timer = setTimeout(() => el.classList.remove(...FOCUS_HIGHLIGHT_CLASSES), FOCUS_HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [loading, focusRewardId]);
 
   usePolling(fetchRewards, FALLBACK_POLL_INTERVAL_MS);
   useFamilyRealtime(familyId, fetchRewards);
@@ -389,13 +407,14 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {pendingFulfillment.map((reward) => (
-              <PendingFulfillmentCard
-                key={reward.id}
-                reward={reward}
-                onFulfill={() => handleFulfillPurchase(reward.id)}
-                onBuy={() => handleBuy(reward.id)}
-                busy={fulfillingIds.has(reward.id)}
-              />
+              <div key={reward.id} id={`reward-${reward.id}`} className="rounded-2xl transition-shadow">
+                <PendingFulfillmentCard
+                  reward={reward}
+                  onFulfill={() => handleFulfillPurchase(reward.id)}
+                  onBuy={() => handleBuy(reward.id)}
+                  busy={fulfillingIds.has(reward.id)}
+                />
+              </div>
             ))}
           </div>
         </section>
@@ -413,13 +432,14 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {activeRewards.map((reward) => (
-              <RewardCard
-                key={reward.id}
-                reward={reward}
-                mode="parent"
-                onArchive={() => handleArchive(reward.id)}
-                onBuy={() => handleBuy(reward.id)}
-              />
+              <div key={reward.id} id={`reward-${reward.id}`} className="rounded-2xl transition-shadow">
+                <RewardCard
+                  reward={reward}
+                  mode="parent"
+                  onArchive={() => handleArchive(reward.id)}
+                  onBuy={() => handleBuy(reward.id)}
+                />
+              </div>
             ))}
           </div>
         )}

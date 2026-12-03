@@ -3,7 +3,12 @@ import { RewardCategory, RewardType } from '../entities/Reward';
 import { AuthenticatedRequest, requireAuth, requireParent, requireChild } from '../middleware/auth';
 import { createReward, getRewardCatalog, contributeToReward, fulfillReward, archiveReward } from '../services/rewardStore';
 import { toRewardDto } from '../utils/rewardSerializers';
-import { notifyRewardFulfilled, notifyRewardPurchased, notifySharedRewardContribution } from '../services/oneSignal';
+import {
+  notifyRewardFulfilled,
+  notifyRewardPurchased,
+  notifySharedRewardContribution,
+  notifyStoreRewardBought,
+} from '../services/oneSignal';
 import { broadcastFamilyUpdate } from '../services/realtime';
 import { refreshStaleProductSnapshots } from '../services/storeProducts';
 
@@ -128,8 +133,15 @@ router.post('/:id/contribute', requireAuth, requireChild, safe('contribute', asy
   if (child.family) {
     if (outcome.rewardType === RewardType.COLLABORATIVE) {
       notifySharedRewardContribution(child.family.id, child.name, amountNum.toFixed(2), outcome.rewardTitle);
+      if (outcome.completed && outcome.isStoreProduct) {
+        notifyStoreRewardBought(child.family.id, outcome.rewardId, outcome.rewardTitle, 'family-goal');
+      }
     } else if (outcome.completed) {
-      notifyRewardPurchased(child.family.id, child.name, outcome.rewardTitle);
+      if (outcome.isStoreProduct) {
+        notifyStoreRewardBought(child.family.id, outcome.rewardId, outcome.rewardTitle, { childName: child.name });
+      } else {
+        notifyRewardPurchased(child.family.id, child.name, outcome.rewardTitle);
+      }
     }
     broadcastFamilyUpdate(child.family.id);
   }

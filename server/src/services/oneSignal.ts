@@ -43,6 +43,8 @@ interface SendPushInput {
   title: string;
   body: string;
   filters: OneSignalFilterEntry[];
+  /** Page to open when the notification is tapped (default: the app's home page). */
+  url?: string | null;
 }
 
 function getOneSignalConfig(): { appId: string; apiKey: string } | null {
@@ -54,7 +56,7 @@ function getOneSignalConfig(): { appId: string; apiKey: string } | null {
   return { appId, apiKey };
 }
 
-async function sendPush({ context, title, body, filters }: SendPushInput): Promise<void> {
+async function sendPush({ context, title, body, filters, url }: SendPushInput): Promise<void> {
   const config = getOneSignalConfig();
   if (!config) {
     console.warn(`[onesignal:${context}] ONESIGNAL_APP_ID/ONESIGNAL_API_KEY not set; push notification skipped`);
@@ -72,6 +74,7 @@ async function sendPush({ context, title, body, filters }: SendPushInput): Promi
       headings: { en: title, he: title },
       contents: { en: body, he: body },
       filters,
+      ...(url ? { web_url: url } : {}),
     }),
   });
 
@@ -119,6 +122,27 @@ const familyRoleTag = (familyId: string, role: 'parent' | 'child'): OneSignalFil
 const familyTag = (familyId: string): OneSignalFilterEntry[] => [
   { field: 'tag', key: 'familyId', relation: '=', value: familyId },
 ];
+
+/**
+ * The app's public address, for links inside notifications: APP_URL, or else
+ * the first https origin in CORS_ORIGINS (the deployed frontend). Null when
+ * neither is set — the notification then opens the app's home page.
+ */
+function appBaseUrl(): string | null {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  const origin = (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .find((o) => o.startsWith('https://'));
+  return origin ?? null;
+}
+
+/** Opens the parent dashboard on the rewards tab, scrolled to this reward (with its buy button). */
+function parentRewardUrl(rewardId: string): string | null {
+  const base = appBaseUrl();
+  return base ? `${base}/parent-dashboard?tab=rewards&reward=${encodeURIComponent(rewardId)}` : null;
+}
 
 /** "2 שעות" / "45 דקות" / "שעה ו-30 דקות" — used both for the deadline note on a freshly-published task and for the reminder push. */
 function formatDurationHebrew(ms: number): string {
@@ -187,6 +211,67 @@ export function notifyTaskSubmitted(familyId: string, childName: string, taskTit
     title: '📸 הוגשה הוכחה למשימה',
     body: `${childName} הגיש/ה הוכחה מצולמת עבור '${taskTitle}'. ה-AI כבר ניתח, כנסו לאשר!`,
     filters: familyRoleTag(familyId, 'parent'),
+  });
+}
+
+/**
+ * The children bought a store product with their coins (an individual
+ * purchase, or a family goal that just reached its target) — now the parent
+ * needs to order it. Opens the app on the reward's buy button.
+ */
+export function notifyStoreRewardBought(
+  familyId: string,
+  rewardId: string,
+  rewardTitle: string,
+  buyer: { childName: string } | 'family-goal',
+): void {
+  const who = buyer === 'family-goal' ? 'הילדים השלימו יחד את היעד המשפחתי' : `${buyer.childName} רכש/ה במטבעות את`;
+  sendPushInBackground({
+    context: 'store-reward-bought',
+    title: buyer === 'family-goal' ? '🎉 היעד המשפחתי הושג!' : '🛍️ רכישת פרס חדש!',
+    body: `בשעה טובה! ${who} '${rewardTitle}'. הגיע הזמן להזמין 🎁 לחצו לרכישה`,
+    filters: familyRoleTag(familyId, 'parent'),
+    url: parentRewardUrl(rewardId),
+  });
+}
+
+/** One reminder, days after the children bought a store product, when no parent has pressed buy yet. waitingFor: "נועה" / "המשפחה". */
+export function notifyStoreRewardWaiting(familyId: string, rewardId: string, rewardTitle: string, waitingFor: string): void {
+  sendPushInBackground({
+    context: 'store-reward-waiting',
+    title: '🎁 מישהו מחכה לפרס',
+    body: `'${rewardTitle}' עדיין לא הוזמן — ${waitingFor} מחכה לו בקוצר רוח 😊 לחצו כדי להזמין`,
+    filters: familyRoleTag(familyId, 'parent'),
+    url: parentRewardUrl(rewardId),
+  });
+}
+
+export interface PriceDrop {
+  rewardId: string;
+  rewardTitle: string;
+  /** Pre-formatted, e.g. "₪120" / "₪95". */
+  oldPrice: string;
+  newPrice: string;
+  /** The children already bought it with coins — it only needs ordering. */
+  alreadyBought: boolean;
+}
+
+/** Store products the family's children chose got cheaper — one notification per family, however many dropped. Parents only. */
+export function notifyPriceDrops(familyId: string, drops: PriceDrop[]): void {
+  if (drops.length === 0) return;
+  const [first] = drops;
+  const body =
+    drops.length === 1
+      ? `המחיר של '${first.rewardTitle}' ירד מ-${first.oldPrice} ל-${first.newPrice}. ${
+          first.alreadyBought ? 'זה זמן מצוין להזמין 🎁' : 'כדאי לשים לב 👀'
+        }`
+      : `ירד המחיר של ${drops.length} פרסים שהילדים בחרו: ${drops.map((d) => `'${d.rewardTitle}' (${d.newPrice})`).join(', ')}`;
+  sendPushInBackground({
+    context: 'price-drop',
+    title: '💸 ירידת מחיר!',
+    body,
+    filters: familyRoleTag(familyId, 'parent'),
+    url: parentRewardUrl(first.rewardId),
   });
 }
 

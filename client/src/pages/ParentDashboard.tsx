@@ -56,7 +56,18 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const { requestConfirm, confirmDialog } = useConfirmDialog();
   const [loading, setLoading] = useState(true);
-  const [mainTab, setMainTab] = useState<MainTab>('family');
+  // קישור מהתראה (למשל "הגיע הזמן להזמין"): ‎/parent-dashboard?tab=rewards&reward=<id>
+  const [deepLink] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return { tab: params.get('tab'), rewardId: params.get('reward') };
+  });
+  const [mainTab, setMainTab] = useState<MainTab>(deepLink.tab === 'rewards' ? 'rewards' : 'family');
+  useEffect(() => {
+    // מנקים את הפרמטרים מהכתובת, כדי שרענון הדף לא יקפוץ שוב לאותו תגמול
+    if (deepLink.tab || deepLink.rewardId) {
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+    }
+  }, [deepLink]);
   // פאנל הגדרות פרופיל (אווטאר, סיסמה, קוד משפחה) ומסך שדרוג מסלול — נפתחים מכותרת הדף
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
@@ -1060,7 +1071,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
         )}
 
         {/* === טאב 3: חנות הפרסים — פרסום תגמולים וניהול הקטלוג === */}
-        {mainTab === 'rewards' && <ParentRewardsPanel familyId={user.familyId} />}
+        {mainTab === 'rewards' && <ParentRewardsPanel familyId={user.familyId} focusRewardId={deepLink.rewardId} />}
 
         {/* === טאב 4: העברת כספים — זיכוי/חיוב ישיר של ילד, זמין לכל המשפחות === */}
         {mainTab === 'wallet' && (

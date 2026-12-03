@@ -14,6 +14,7 @@ import uploadRoutes from './routes/upload.routes';
 import storeRoutes from './routes/store.routes';
 import { authLimiter } from './middleware/rateLimit';
 import { checkDeadlineReminders } from './services/deadlineReminders';
+import { checkRewardAlerts } from './services/rewardAlerts';
 import { drainBackgroundJobs } from './services/backgroundJobs';
 
 dotenv.config();
@@ -94,11 +95,13 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 
 // Checked every 5 minutes — frequent enough that a reminder lands within a
 // few minutes of crossing its threshold, infrequent enough to be a non-issue
-// for DB load. The only background timer in this codebase; see
+// for DB load. One of the two background timers (with rewardAlerts); see
 // deadlineReminders.ts's docstring for why this one specifically can't be
 // lazy/on-request like everything else here.
 const DEADLINE_REMINDER_INTERVAL_MS = 5 * 60 * 1000;
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 25 * 1000;
+const REWARD_ALERTS_INTERVAL_MS = 60 * 60 * 1000;
+const REWARD_ALERTS_FIRST_RUN_MS = 2 * 60 * 1000;
 
 async function bootstrap(): Promise<void> {
   try {
@@ -123,6 +126,16 @@ async function bootstrap(): Promise<void> {
         console.error('[deadlineReminders] check failed:', err);
       });
     }, DEADLINE_REMINDER_INTERVAL_MS);
+
+    // Purchase reminders + price-drop alerts for store rewards (rewardAlerts.ts):
+    // hourly, plus once shortly after startup so a deploy doesn't delay them.
+    const runRewardAlerts = () => {
+      checkRewardAlerts().catch((err) => {
+        console.error('[rewardAlerts] check failed:', err);
+      });
+    };
+    setTimeout(runRewardAlerts, REWARD_ALERTS_FIRST_RUN_MS);
+    setInterval(runRewardAlerts, REWARD_ALERTS_INTERVAL_MS);
   } catch (error) {
     console.error('Failed to start server:', error);
     process.exit(1);

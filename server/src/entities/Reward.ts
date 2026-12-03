@@ -117,6 +117,25 @@ export class Reward {
   @Column({ type: 'timestamp', nullable: true })
   productSyncedAt!: Date | null;
 
+  /** The product's price when the reward was created — the baseline for price-drop alerts (services/rewardAlerts.ts). */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  productBasePrice!: string | null;
+
+  /** The price in the last price-drop alert sent to parents, and when. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  priceAlertPrice!: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  priceAlertSentAt!: Date | null;
+
+  /** Last time a parent opened the purchase link (pressed the buy button). */
+  @Column({ type: 'timestamp', nullable: true })
+  purchaseLinkOpenedAt!: Date | null;
+
+  /** When the one "still waiting to be ordered" reminder was sent (store rewards only). */
+  @Column({ type: 'timestamp', nullable: true })
+  purchaseReminderSentAt!: Date | null;
+
   /** The one child this reward is for — individual rewards only. Always null for collaborative (visible to every child). */
   @Column({ type: 'uuid', nullable: true })
   targetChildId!: string | null;
