@@ -6,9 +6,10 @@ import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import RewardCard from './RewardCard';
 import PendingFulfillmentCard from './PendingFulfillmentCard';
-import StoreProductPicker from './StoreProductPicker';
+import StoreSearchPage from './StoreSearchPage';
 import { useNotify } from '../hooks/useNotify';
 import { openPurchaseLink } from '../utils/purchaseLink';
+import { formatProductPrice, formatSoldCount } from '../types/reward';
 import type { RewardDto, RewardCategory, RewardType, StoreProduct } from '../types/reward';
 
 interface FamilyChild {
@@ -50,6 +51,8 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
   const [selectedProduct, setSelectedProduct] = useState<StoreProduct | null>(null);
   // null = עדיין בודקים; false = חנות המוצרים כבויה כרגע
   const [storeEnabled, setStoreEnabled] = useState<boolean | null>(null);
+  // עמוד החיפוש בחנות (מסך מלא) פתוח
+  const [storeOpen, setStoreOpen] = useState(false);
 
   // ⏳ פרסים ממתינים למימוש: מזהי תגמולים שבתהליך סימון כ"סופק" ברגע זה
   const [fulfillingIds, setFulfillingIds] = useState<Set<string>>(new Set());
@@ -96,6 +99,8 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
     if (name === 'category') {
       setSelectedProduct(null);
       setForm((prev) => ({ ...prev, category: value as RewardCategory }));
+      // בחירה ב"מוצר אמיתי מחנות" פותחת ישר את עמוד החיפוש
+      if (value === 'marketplace') setStoreOpen(true);
       return;
     }
 
@@ -224,11 +229,45 @@ export default function ParentRewardsPanel({ familyId }: ParentRewardsPanelProps
             {form.category === 'marketplace' && (
               <div className="flex flex-col gap-2">
                 <label className="text-slate-200 text-sm font-medium">בחירת מוצר</label>
-                <StoreProductPicker
-                  selected={selectedProduct}
+                {selectedProduct ? (
+                  <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-800 ring-1 ring-indigo-500/40">
+                    <img
+                      src={selectedProduct.imageUrl}
+                      alt=""
+                      className="w-20 h-20 rounded-lg object-cover bg-white ring-1 ring-slate-700 shrink-0"
+                    />
+                    <div className="flex-1 min-w-0 flex flex-col gap-1">
+                      <p className="text-white text-xs font-bold line-clamp-2 leading-snug">{selectedProduct.title}</p>
+                      <p className="text-emerald-400 text-sm font-black">
+                        {formatProductPrice(selectedProduct.price, selectedProduct.currency)}
+                      </p>
+                      {selectedProduct.soldCount ? (
+                        <p className="text-slate-400 text-[11px]">🔥 {formatSoldCount(selectedProduct.soldCount)} נמכרו</p>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStoreOpen(true)}
+                      disabled={formLoading}
+                      className="shrink-0 px-3 py-1.5 rounded-full bg-slate-700 hover:bg-slate-600 text-slate-200 text-[11px] font-bold transition-all"
+                    >
+                      🔄 שנה מוצר
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setStoreOpen(true)}
+                    disabled={formLoading}
+                    className="w-full py-4 rounded-xl border-2 border-dashed border-indigo-500/50 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-200 text-sm font-bold transition-all"
+                  >
+                    🔍 חיפוש ובחירת מוצר מהחנות
+                  </button>
+                )}
+                <StoreSearchPage
+                  open={storeOpen}
+                  onClosed={() => setStoreOpen(false)}
                   onSelect={setSelectedProduct}
-                  onClear={() => setSelectedProduct(null)}
-                  disabled={formLoading}
                 />
               </div>
             )}

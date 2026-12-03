@@ -22,6 +22,20 @@ export interface StoreProduct {
   price: string;
   currency: string;
   originalPrice: string | null;
+  /** Discount in whole percent, when there is one. */
+  discountPercent: number | null;
+  /** Recent number of orders, when known. */
+  soldCount: number | null;
+  /** Share of positive buyer ratings in percent, when known. */
+  positiveRatingPercent: number | null;
+  /** Product photos, main photo first. */
+  images: string[];
+}
+
+/** 3970 -> "3,970"; 12500 -> "12.5K". */
+export function formatSoldCount(count: number): string {
+  if (count >= 10_000) return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return count.toLocaleString('en-US');
 }
 
 /** "₪23.99" for shekels, otherwise "23.99 USD". */

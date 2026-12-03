@@ -184,19 +184,47 @@ export interface StoreProduct {
   currency: string;
   /** Pre-discount price, when there is a discount. */
   originalPrice: string | null;
+  /** Discount in whole percent (e.g. 53), when there is one. */
+  discountPercent: number | null;
+  /** Recent number of orders, when known. */
+  soldCount: number | null;
+  /** Share of positive buyer ratings in percent (e.g. 96), when known. */
+  positiveRatingPercent: number | null;
+  /** Product photos, main photo first (at most MAX_PRODUCT_IMAGES). */
+  images: string[];
 }
 
 interface RawProduct {
   product_id?: number | string;
   product_title?: string;
   product_main_image_url?: string;
+  product_small_image_urls?: { string?: string[] } | string[];
   target_sale_price?: string;
   target_sale_price_currency?: string;
   target_original_price?: string;
+  discount?: string;
+  evaluate_rate?: string;
   first_level_category_name?: string;
   second_level_category_name?: string;
   /** Recent sales count (the API's own spelling). */
   lastest_volume?: number | string;
+}
+
+const MAX_PRODUCT_IMAGES = 6;
+
+/** "53%" / "96.0%" / 3970 -> a number in [0, max], or null when missing/garbled. */
+function parseCount(value: string | number | undefined, max = Number.MAX_SAFE_INTEGER): number | null {
+  if (value === undefined || value === '') return null;
+  const n = Math.round(Number.parseFloat(String(value)));
+  return Number.isFinite(n) && n >= 0 && n <= max ? n : null;
+}
+
+function productImages(raw: RawProduct, mainImage: string): string[] {
+  const extra = Array.isArray(raw.product_small_image_urls)
+    ? raw.product_small_image_urls
+    : raw.product_small_image_urls?.string ?? [];
+  const all = [mainImage, ...extra].filter((url) => typeof url === 'string' && url.startsWith('https://'));
+  return [...new Set(all)].slice(0, MAX_PRODUCT_IMAGES);
 }
 
 /**
@@ -253,6 +281,7 @@ function toStoreProduct(raw: RawProduct): StoreProduct | null {
     return null;
   }
   const originalPrice = raw.target_original_price && raw.target_original_price !== price ? raw.target_original_price : null;
+  const discountPercent = originalPrice ? parseCount(raw.discount, 99) : null;
   return {
     productId,
     title,
@@ -260,6 +289,10 @@ function toStoreProduct(raw: RawProduct): StoreProduct | null {
     price,
     currency: raw.target_sale_price_currency ?? TARGET_CURRENCY,
     originalPrice,
+    discountPercent: discountPercent || null,
+    soldCount: parseCount(raw.lastest_volume),
+    positiveRatingPercent: parseCount(raw.evaluate_rate, 100) || null,
+    images: productImages(raw, imageUrl),
   };
 }
 
