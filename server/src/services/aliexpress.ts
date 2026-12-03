@@ -109,7 +109,27 @@ interface RespResult {
 /** resp_code 405 = "The result is empty" — a normal outcome, not an error. */
 const EMPTY_RESULT_CODE = 405;
 
+/**
+ * Besides the per-minute limit, the platform briefly bans an app that calls
+ * too many times within one second ("ApiCallLimit ... ban will last 1
+ * seconds"). One search makes two calls, so a few parents searching at the
+ * same moment can trip it: wait out the ban and retry once.
+ */
+const CALL_LIMIT_RETRY_DELAY_MS = 1_100;
+
 async function callApi(method: string, businessParams: Record<string, string>): Promise<RespResult> {
+  try {
+    return await callApiOnce(method, businessParams);
+  } catch (err) {
+    if (err instanceof AliExpressError && err.message.includes('ApiCallLimit')) {
+      await new Promise((resolve) => setTimeout(resolve, CALL_LIMIT_RETRY_DELAY_MS));
+      return callApiOnce(method, businessParams);
+    }
+    throw err;
+  }
+}
+
+async function callApiOnce(method: string, businessParams: Record<string, string>): Promise<RespResult> {
   const config = getConfig();
   if (!config) {
     throw new AliExpressError('AliExpress keys are not configured');
@@ -175,6 +195,8 @@ interface RawProduct {
   target_original_price?: string;
   first_level_category_name?: string;
   second_level_category_name?: string;
+  /** Recent sales count (the API's own spelling). */
+  lastest_volume?: number | string;
 }
 
 /**
@@ -259,13 +281,110 @@ const SEARCH_CACHE_MAX = 300;
 const searchCache = new Map<string, { at: number; page: ProductSearchPage }>();
 
 /**
- * One page of products for `keywords`. Results are cached for 10 minutes
- * (parents often retype the same search), which also keeps API usage low.
+ * Top-level store categories a children's reward can come from: Toys &
+ * Hobbies, Sports & Entertainment, Mother & Kids, Consumer Electronics, Office
+ * & School Supplies, Computer & Office, Books, sports clothing & shoes,
+ * Phones (+ accessories), Luggage & Bags (school bags), Shoes. Searching only
+ * these keeps out adult clothing, underwear, kitchenware, car parts and the
+ * like, which the API's loose word matching otherwise returns.
  */
-export async function searchProducts(keywords: string, pageNo: number): Promise<ProductSearchPage> {
-  if (containsBlockedTerm(keywords)) {
+const KID_CATEGORY_IDS = '26,18,1501,44,21,7,202228412,201768104,509,202192403,1524,322';
+
+/** How many candidates to fetch per page; the best SEARCH_PAGE_SIZE of them are shown. */
+const CANDIDATES_PER_PAGE = 50;
+
+/** Words that don't decide what a product is — ignored when matching titles. */
+const STOP_WORDS = new Set(['a', 'an', 'the', 'for', 'of', 'and', 'with', 'to', 'in', 'on', 'kids', 'kid', 'children', 'child']);
+
+/** The search's meaningful words, singularized ("balls" -> "ball") so "ball" and "balls" both match. */
+function searchWords(keywords: string): string[] {
+  return normalizeForMatch(keywords)
+    .trim()
+    .split(' ')
+    .filter((w) => w && !STOP_WORDS.has(w))
+    .map((w) => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w));
+}
+
+/**
+ * Title words that mark a part or accessory OF the searched thing rather
+ * than the thing itself ("brake pads for scooter", "wall mount for lego").
+ * Cheap accessories sell in huge numbers, so without this they would crowd
+ * out the real products when results are sorted by sales.
+ */
+const ACCESSORY_WORDS = [
+  'accessory', 'accessories', 'replacement', 'spare', 'part', 'parts', 'holder', 'mount', 'bracket', 'stand',
+  'hanger', 'hook', 'cover', 'protector', 'protective', 'sticker', 'stickers', 'decal', 'sleeve', 'sleeves',
+  'needle', 'pump', 'brake', 'grip', 'grips', 'strap', 'cable', 'charger', 'adapter', 'tips', 'cushion',
+  'pads', 'storage', 'organizer', 'display', 'case', 'socks', 'guard', 'guards', 'shin', 'net bag',
+];
+
+/** True if the title is about something used WITH the searched product, not the product itself. */
+function looksLikeAccessory(title: string, words: string[]): boolean {
+  // "... for <search words>": the words only appear after the first " for ".
+  const forIndex = title.indexOf(' for ');
+  if (forIndex !== -1 && words.every((w) => !title.slice(0, forIndex).includes(w))) {
+    return true;
+  }
+  // An accessory word the parent didn't search for ("case" is fine for "pencil case").
+  return ACCESSORY_WORDS.some((a) => !words.includes(a) && title.includes(` ${a} `));
+}
+
+/**
+ * Ranks candidates the way a shopper would expect: products whose title
+ * names every search word come first (the API's own matching is loose — a
+ * "football" search returns boot studs and drinking straws), with extra
+ * weight when the word appears near the start of the title (that's usually
+ * what the product actually is), accessories pushed down, and then by how
+ * many people bought it.
+ */
+function rankCandidates(raw: RawProduct[], words: string[]): RawProduct[] {
+  const scored = raw.map((product) => {
+    const title = normalizeForMatch(product.product_title ?? '');
+    const matchesAll = words.length > 0 && words.every((w) => title.includes(w));
+    const nearStart = words.length > 0 && words.every((w) => title.slice(0, 40).includes(w));
+    const accessory = looksLikeAccessory(title, words);
+    const sold = Number(product.lastest_volume ?? 0);
+    const score = (matchesAll ? 100 : 0) + (nearStart ? 30 : 0) - (accessory ? 60 : 0) + Math.log10(sold + 1) * 8;
+    return { product, matchesAll, score };
+  });
+  // Only show title matches — unless nothing matched, in which case the
+  // popular results of the category-limited search are the best we have.
+  const pool = scored.some((s) => s.matchesAll) ? scored.filter((s) => s.matchesAll) : scored;
+  return pool.sort((a, b) => b.score - a.score).map((s) => s.product);
+}
+
+/**
+ * Brand names that are barely listed in the affiliate catalog under their own
+ * name (trademarks), mapped to the generic words their products are sold
+ * under: "lego" finds 3 products, "building blocks" finds plenty.
+ */
+const GENERIC_TERMS: Record<string, string> = {
+  lego: 'building blocks',
+  legos: 'building blocks',
+};
+
+function withGenericTerms(keywords: string): string {
+  return keywords
+    .split(/\s+/)
+    .map((word) => GENERIC_TERMS[word.toLowerCase()] ?? word)
+    .join(' ');
+}
+
+/**
+ * One page of products for `keywords` (English search words). The store's
+ * API search is far looser than its website's, so each page is built from
+ * two calls:
+ *   1. product.query limited to KID_CATEGORY_IDS, sorted by sales, with
+ *      English titles — 50 candidates, ranked by rankCandidates();
+ *   2. productdetail.get for the best SEARCH_PAGE_SIZE of them, for the
+ *      Hebrew titles shown to parents (the store's own translation).
+ * Results are cached for 10 minutes (parents often retype the same search).
+ */
+export async function searchProducts(rawKeywords: string, pageNo: number): Promise<ProductSearchPage> {
+  if (containsBlockedTerm(rawKeywords)) {
     return { products: [], hasMore: false };
   }
+  const keywords = withGenericTerms(rawKeywords);
 
   const cacheKey = `${keywords.toLowerCase()}|${pageNo}`;
   const cached = searchCache.get(cacheKey);
@@ -276,19 +395,41 @@ export async function searchProducts(keywords: string, pageNo: number): Promise<
   const config = getConfig();
   const respResult = await callApi('aliexpress.affiliate.product.query', {
     keywords,
+    category_ids: KID_CATEGORY_IDS,
+    sort: 'LAST_VOLUME_DESC',
     page_no: String(pageNo),
-    page_size: String(SEARCH_PAGE_SIZE),
+    page_size: String(CANDIDATES_PER_PAGE),
     target_currency: TARGET_CURRENCY,
-    target_language: TARGET_LANGUAGE,
+    target_language: 'EN',
     ship_to_country: SHIP_TO_COUNTRY,
     tracking_id: config?.trackingId ?? '',
   });
 
   const raw = extractProducts(respResult.result);
   const totalPages = Number(respResult.result?.total_page_no ?? 0);
+
+  // The English title + category is checked against the blocklist here, and
+  // the Hebrew one again in getProducts() — both languages are covered.
+  const best = rankCandidates(
+    raw.filter((p) => toStoreProduct(p) !== null),
+    searchWords(keywords),
+  ).slice(0, SEARCH_PAGE_SIZE);
+
+  const hebrew = best.length > 0 ? await getProducts(best.map((p) => String(p.product_id))) : new Map<string, StoreProduct>();
+  // Sellers often list the same item several times under different IDs —
+  // show each title once (the best-ranked listing).
+  const seenTitles = new Set<string>();
   const page: ProductSearchPage = {
-    products: raw.map(toStoreProduct).filter((p): p is StoreProduct => p !== null),
-    hasMore: raw.length === SEARCH_PAGE_SIZE && (totalPages === 0 || pageNo < totalPages),
+    products: best
+      .map((p) => hebrew.get(String(p.product_id)))
+      .filter((p): p is StoreProduct => {
+        if (!p) return false;
+        const key = normalizeForMatch(p.title).slice(0, 60);
+        if (seenTitles.has(key)) return false;
+        seenTitles.add(key);
+        return true;
+      }),
+    hasMore: raw.length === CANDIDATES_PER_PAGE && (totalPages === 0 || pageNo < totalPages),
   };
 
   if (searchCache.size >= SEARCH_CACHE_MAX) {
