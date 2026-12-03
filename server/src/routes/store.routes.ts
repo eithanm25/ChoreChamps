@@ -62,12 +62,17 @@ router.post(
   requireParent,
   requireFamily,
   async (req: AuthenticatedRequest, res: Response) => {
-    const outcome = await getPurchaseLink(req.params.id as string, req.user!.family!.id);
-    if (!outcome.ok) {
-      res.status(outcome.status).json({ error: outcome.error });
-      return;
+    try {
+      const outcome = await getPurchaseLink(req.params.id as string, req.user!.family!.id);
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.error });
+        return;
+      }
+      res.json({ url: outcome.url });
+    } catch (err) {
+      console.error('[store/purchase-link] failed:', err);
+      res.status(500).json({ error: 'לא הצלחנו להכין את הקישור לרכישה כרגע. נסו שוב בעוד רגע.' });
     }
-    res.json({ url: outcome.url });
   },
 );
 

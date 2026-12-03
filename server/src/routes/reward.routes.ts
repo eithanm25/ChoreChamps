@@ -9,13 +9,34 @@ import { refreshStaleProductSnapshots } from '../services/storeProducts';
 
 const router = Router();
 
+type RewardHandler = (req: AuthenticatedRequest, res: Response) => Promise<void>;
+
+/**
+ * Express 4 doesn't catch errors thrown by async handlers — an unexpected
+ * failure (e.g. a database error) would crash the whole server process.
+ * Every handler in this file goes through this wrapper instead, which logs
+ * the error and answers 500.
+ */
+function safe(label: string, handler: RewardHandler): RewardHandler {
+  return async (req, res) => {
+    try {
+      await handler(req, res);
+    } catch (err) {
+      console.error(`[rewards/${label}] failed:`, err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'שגיאה בחנות הפרסים. נסו שוב בעוד רגע.' });
+      }
+    }
+  };
+}
+
 /**
  * POST /api/rewards
  * Parent adds a reward to the family catalog — household (free) or
  * marketplace (affiliate-tracked product), individual (one child) or
  * collaborative (crowdfunded by the whole family).
  */
-router.post('/', requireAuth, requireParent, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/', requireAuth, requireParent, safe('create', async (req: AuthenticatedRequest, res: Response) => {
   const parent = req.user!;
   if (!parent.family) {
     res.status(400).json({ error: 'עליך להשתייך למשפחה כדי להוסיף תגמולים' });
@@ -60,7 +81,7 @@ router.post('/', requireAuth, requireParent, async (req: AuthenticatedRequest, r
 
   broadcastFamilyUpdate(parent.family.id);
   res.status(201).json({ reward: toRewardDto(outcome.reward, parent.role) });
-});
+}));
 
 /**
  * GET /api/rewards
@@ -70,7 +91,7 @@ router.post('/', requireAuth, requireParent, async (req: AuthenticatedRequest, r
  * progress (totalContributed / remaining / progressPercent), always derived
  * from the contribution ledger itself rather than a cached counter.
  */
-router.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+router.get('/', requireAuth, safe('list', async (req: AuthenticatedRequest, res: Response) => {
   const user = req.user!;
   if (!user.family) {
     res.status(400).json({ error: 'עליך להשתייך למשפחה כדי לצפות בחנות' });
@@ -82,7 +103,7 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =>
 
   // Keep store product prices/photos current — refreshed after responding.
   refreshStaleProductSnapshots(user.family.id, rewards);
-});
+}));
 
 /**
  * POST /api/rewards/:id/contribute
@@ -92,7 +113,7 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =>
  * cumulative contributions reach the target; see rewardStore.contributeToReward
  * for how that stays race-safe under concurrent contributions.
  */
-router.post('/:id/contribute', requireAuth, requireChild, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/contribute', requireAuth, requireChild, safe('contribute', async (req: AuthenticatedRequest, res: Response) => {
   const child = req.user!;
   const rewardId = req.params.id as string;
   const { amount } = req.body as { amount?: unknown };
@@ -122,13 +143,13 @@ router.post('/:id/contribute', requireAuth, requireChild, async (req: Authentica
     remaining: outcome.remaining,
     completed: outcome.completed,
   });
-});
+}));
 
 /**
  * POST /api/rewards/:id/fulfill
  * Parent confirms a fully-funded reward was actually handed over.
  */
-router.post('/:id/fulfill', requireAuth, requireParent, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/fulfill', requireAuth, requireParent, safe('fulfill', async (req: AuthenticatedRequest, res: Response) => {
   const parent = req.user!;
   if (!parent.family) {
     res.status(400).json({ error: 'עליך להשתייך למשפחה' });
@@ -147,14 +168,14 @@ router.post('/:id/fulfill', requireAuth, requireParent, async (req: Authenticate
   broadcastFamilyUpdate(parent.family.id);
 
   res.json({ message: 'התגמול סומן כמומש בהצלחה', rewardId: outcome.rewardId });
-});
+}));
 
 /**
  * POST /api/rewards/:id/archive
  * Parent cancels a reward. Any coins already contributed are refunded to the
  * children who put them in.
  */
-router.post('/:id/archive', requireAuth, requireParent, async (req: AuthenticatedRequest, res: Response) => {
+router.post('/:id/archive', requireAuth, requireParent, safe('archive', async (req: AuthenticatedRequest, res: Response) => {
   const parent = req.user!;
   if (!parent.family) {
     res.status(400).json({ error: 'עליך להשתייך למשפחה' });
@@ -169,6 +190,6 @@ router.post('/:id/archive', requireAuth, requireParent, async (req: Authenticate
 
   broadcastFamilyUpdate(parent.family.id);
   res.json({ message: 'התגמול בוטל וכל התרומות הוחזרו', refundedTotal: outcome.refundedTotal });
-});
+}));
 
 export default router;
