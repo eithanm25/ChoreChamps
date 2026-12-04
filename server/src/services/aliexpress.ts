@@ -122,6 +122,7 @@ async function callApi(method: string, businessParams: Record<string, string>): 
     return await callApiOnce(method, businessParams);
   } catch (err) {
     if (err instanceof AliExpressError && err.message.includes('ApiCallLimit')) {
+      console.warn(`[aliexpress] per-second limit hit on ${method}, retrying once`);
       await new Promise((resolve) => setTimeout(resolve, CALL_LIMIT_RETRY_DELAY_MS));
       return callApiOnce(method, businessParams);
     }
@@ -349,6 +350,7 @@ const ACCESSORY_WORDS = [
   'hanger', 'hook', 'cover', 'protector', 'protective', 'sticker', 'stickers', 'decal', 'sleeve', 'sleeves',
   'needle', 'pump', 'brake', 'grip', 'grips', 'strap', 'cable', 'charger', 'adapter', 'tips', 'cushion',
   'pads', 'storage', 'organizer', 'display', 'case', 'socks', 'guard', 'guards', 'shin', 'net bag',
+  'mirror', 'mirrors', 'mudguard', 'fender', 'reflector', 'amplifier',
 ];
 
 /** True if the title is about something used WITH the searched product, not the product itself. */
@@ -368,16 +370,24 @@ function looksLikeAccessory(title: string, words: string[]): boolean {
  * "football" search returns boot studs and drinking straws), with extra
  * weight when the word appears near the start of the title (that's usually
  * what the product actually is), accessories pushed down, and then by how
- * many people bought it.
+ * many people bought it. Products from the store's own "hot products" list
+ * get a small boost (HOT_PRODUCT_BONUS) — enough to win a close call, never
+ * enough to beat a better title match or a much better seller.
  */
-function rankCandidates(raw: RawProduct[], words: string[]): RawProduct[] {
+function rankCandidates(raw: RawProduct[], words: string[], hotIds: Set<string>): RawProduct[] {
   const scored = raw.map((product) => {
     const title = normalizeForMatch(product.product_title ?? '');
     const matchesAll = words.length > 0 && words.every((w) => title.includes(w));
     const nearStart = words.length > 0 && words.every((w) => title.slice(0, 40).includes(w));
     const accessory = looksLikeAccessory(title, words);
     const sold = Number(product.lastest_volume ?? 0);
-    const score = (matchesAll ? 100 : 0) + (nearStart ? 30 : 0) - (accessory ? 60 : 0) + Math.log10(sold + 1) * 8;
+    const hot = hotIds.has(String(product.product_id));
+    const score =
+      (matchesAll ? 100 : 0) +
+      (nearStart ? 30 : 0) -
+      (accessory ? 60 : 0) +
+      Math.log10(sold + 1) * 8 +
+      (hot ? HOT_PRODUCT_BONUS : 0);
     return { product, matchesAll, score };
   });
   // Only show title matches — unless nothing matched, in which case the
@@ -404,14 +414,47 @@ function withGenericTerms(keywords: string): string {
 }
 
 /**
+ * Ranking boost for "hot products" — a tie-breaker, about what 2.4x more
+ * sales is worth (log10 * 8 per decade). Hot products are the store's
+ * promoted list and often carry a higher commission, but they sell far less
+ * than the overall best sellers and include as many accessories (tested: a
+ * bigger boost pushed caps and amplifiers above real footballs and
+ * headphones), so they compete on the same relevance rules.
+ */
+const HOT_PRODUCT_BONUS = 3;
+
+/** Candidates for one search page from one of the two search methods (same parameters). */
+async function fetchCandidates(method: string, keywords: string, pageNo: number) {
+  const config = getConfig();
+  const respResult = await callApi(method, {
+    keywords,
+    category_ids: KID_CATEGORY_IDS,
+    sort: 'LAST_VOLUME_DESC',
+    page_no: String(pageNo),
+    page_size: String(CANDIDATES_PER_PAGE),
+    target_currency: TARGET_CURRENCY,
+    target_language: 'EN',
+    ship_to_country: SHIP_TO_COUNTRY,
+    tracking_id: config?.trackingId ?? '',
+  });
+  const raw = extractProducts(respResult.result);
+  const totalPages = Number(respResult.result?.total_page_no ?? 0);
+  return { raw, hasMore: raw.length === CANDIDATES_PER_PAGE && (totalPages === 0 || pageNo < totalPages) };
+}
+
+/**
  * One page of products for `keywords` (English search words). The store's
- * API search is far looser than its website's, so each page is built from
- * two calls:
- *   1. product.query limited to KID_CATEGORY_IDS, sorted by sales, with
- *      English titles — 50 candidates, ranked by rankCandidates();
+ * API search is far looser than its website's, so each page is built from:
+ *   1. product.query AND hotproduct.query (the store's promoted best
+ *      sellers), both limited to KID_CATEGORY_IDS, sorted by sales, with
+ *      English titles — up to 2x50 candidates, merged and ranked by
+ *      rankCandidates(). If the hot-products call fails, the regular results
+ *      alone are used;
  *   2. productdetail.get for the best SEARCH_PAGE_SIZE of them, for the
  *      Hebrew titles shown to parents (the store's own translation).
- * Results are cached for 10 minutes (parents often retype the same search).
+ * Every candidate passes the kid-safety blocklist (English title here, Hebrew
+ * title in getProducts). Results are cached for 10 minutes (parents often
+ * retype the same search).
  */
 export async function searchProducts(rawKeywords: string, pageNo: number): Promise<ProductSearchPage> {
   if (containsBlockedTerm(rawKeywords)) {
@@ -425,27 +468,29 @@ export async function searchProducts(rawKeywords: string, pageNo: number): Promi
     return cached.page;
   }
 
-  const config = getConfig();
-  const respResult = await callApi('aliexpress.affiliate.product.query', {
-    keywords,
-    category_ids: KID_CATEGORY_IDS,
-    sort: 'LAST_VOLUME_DESC',
-    page_no: String(pageNo),
-    page_size: String(CANDIDATES_PER_PAGE),
-    target_currency: TARGET_CURRENCY,
-    target_language: 'EN',
-    ship_to_country: SHIP_TO_COUNTRY,
-    tracking_id: config?.trackingId ?? '',
-  });
+  // Both at once (a per-second ban is retried by callApi). The hot list is
+  // optional: if it fails, the regular results are used alone.
+  const [regular, hot] = await Promise.all([
+    fetchCandidates('aliexpress.affiliate.product.query', keywords, pageNo),
+    fetchCandidates('aliexpress.affiliate.hotproduct.query', keywords, pageNo).catch((err: unknown) => {
+      console.warn('[aliexpress] hot products unavailable, using regular results only:', err instanceof Error ? err.message : err);
+      return { raw: [] as RawProduct[], hasMore: false };
+    }),
+  ]);
 
-  const raw = extractProducts(respResult.result);
-  const totalPages = Number(respResult.result?.total_page_no ?? 0);
+  const hotIds = new Set(hot.raw.map((p) => String(p.product_id)));
+  const byId = new Map<string, RawProduct>();
+  for (const p of [...regular.raw, ...hot.raw]) {
+    const id = String(p.product_id);
+    if (!byId.has(id)) byId.set(id, p);
+  }
 
   // The English title + category is checked against the blocklist here, and
   // the Hebrew one again in getProducts() — both languages are covered.
   const best = rankCandidates(
-    raw.filter((p) => toStoreProduct(p) !== null),
+    [...byId.values()].filter((p) => toStoreProduct(p) !== null),
     searchWords(keywords),
+    hotIds,
   ).slice(0, SEARCH_PAGE_SIZE);
 
   const hebrew = best.length > 0 ? await getProducts(best.map((p) => String(p.product_id))) : new Map<string, StoreProduct>();
@@ -462,7 +507,7 @@ export async function searchProducts(rawKeywords: string, pageNo: number): Promi
         seenTitles.add(key);
         return true;
       }),
-    hasMore: raw.length === CANDIDATES_PER_PAGE && (totalPages === 0 || pageNo < totalPages),
+    hasMore: regular.hasMore || hot.hasMore,
   };
 
   if (searchCache.size >= SEARCH_CACHE_MAX) {
