@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { FamilyPlan, SubscriptionTier } from '../types/family';
-import { UPGRADE_BENEFITS, trialDaysLeft, type UpgradeFeature } from '../utils/upgrade';
+import { UPGRADE_BENEFITS, trialDaysLeft, trialDaysLeftLabel, type UpgradeFeature } from '../utils/upgrade';
 import { trackClientEvent } from '../services/events';
 import { openCheckout, priceIdForBilling } from '../services/paddle';
 import { useNotify } from '../hooks/useNotify';
@@ -120,7 +120,7 @@ export default function SubscriptionPage({
               <p className="text-slate-300 text-sm leading-relaxed">{benefit.benefit}</p>
               {daysLeft !== null && (
                 <p className="text-amber-300 text-xs font-bold mt-1">
-                  ⏳ {daysLeft === 1 ? 'נשאר יום אחד' : `נשארו ${daysLeft} ימים`} לתקופת הניסיון שלכם
+                  ⏳ {trialDaysLeftLabel(daysLeft)}
                 </p>
               )}
             </div>

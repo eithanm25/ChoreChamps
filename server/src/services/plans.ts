@@ -35,14 +35,25 @@ export const FREE_PDF_MAX_PAGES = 3;
 export const TRIAL_DAYS = 14;
 export const REFERRAL_TRIAL_DAYS = 30;
 
-/** Whether plan rules apply — everywhere, or (with familyId) for that family. */
-export function plansEnforced(familyId?: string): boolean {
-  if (process.env.PLANS_ENFORCED === 'true') return true;
-  if (!familyId) return false;
+function listedTestFamily(familyId: string): boolean {
   return (process.env.PLANS_ENFORCED_FAMILY_IDS ?? '')
     .split(',')
     .map((id) => id.trim())
     .includes(familyId);
+}
+
+/** Whether plan rules apply — everywhere, or (with familyId) for that family. */
+export function plansEnforced(familyId?: string): boolean {
+  if (process.env.PLANS_ENFORCED === 'true') return true;
+  return !!familyId && listedTestFamily(familyId);
+}
+
+/**
+ * A family explicitly listed in PLANS_ENFORCED_FAMILY_IDS — the only families
+ * the admin test tool may change (never decided by the global switch).
+ */
+export function isPlanTestFamily(familyId: string): boolean {
+  return listedTestFamily(familyId);
 }
 
 type PlanFields = Pick<Family, 'id' | 'tier' | 'trialEndsAt' | 'freeAiUsed' | 'trialAiUsed' | 'freePdfUsed'>;

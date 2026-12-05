@@ -69,7 +69,7 @@ export class Family {
   @Column({ type: 'timestamp', nullable: true })
   trialEndsAt!: Date | null;
 
-  /** How the trial was granted: 'signup' | 'launch' | 'referral'. */
+  /** How the trial was granted: 'signup' | 'launch' | 'referral' | 'test' (admin test tool). */
   @Column({ type: 'varchar', length: 16, nullable: true })
   trialSource!: string | null;
 

@@ -18,7 +18,15 @@ import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import type { FamilyInfo } from '../types/family';
 import { uploadLimitsFor } from '../types/family';
 import LockedFeature from '../components/LockedFeature';
-import { isUpgradeFeature, onOpenUpgrade, openUpgrade, trialDaysLeft, type UpgradeFeature } from '../utils/upgrade';
+import {
+  isUpgradeFeature,
+  onOpenUpgrade,
+  openUpgrade,
+  TRIAL_BANNER_DAYS_LEFT,
+  trialDaysLeft,
+  trialDaysLeftLabel,
+  type UpgradeFeature,
+} from '../utils/upgrade';
 import type { TaskFrequency } from '../types/task';
 import { splitBalance } from '../utils/balance';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
@@ -110,11 +118,11 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
     setUpgradeFeature(feature);
     setSubscriptionOpen(true);
   }), []);
-  // באנר סוף הניסיון: מ-4 ימים לפני הסוף (יום 10 מתוך 14), אפשר להסתיר עד מחר
+  // באנר סוף הניסיון: מיום 10 מתוך 14 (נשארו 5 ימים כולל היום), אפשר להסתיר עד מחר
   const daysLeftInTrial = familyInfo?.plan === 'trial' ? trialDaysLeft(familyInfo.trialEndsAt) : null;
   const trialBannerKey = `trialBannerHidden:${new Date().toDateString()}`;
   const [trialBannerHidden, setTrialBannerHidden] = useState(() => localStorage.getItem(trialBannerKey) === '1');
-  const showTrialBanner = daysLeftInTrial !== null && daysLeftInTrial <= 4 && !trialBannerHidden;
+  const showTrialBanner = daysLeftInTrial !== null && daysLeftInTrial <= TRIAL_BANNER_DAYS_LEFT && !trialBannerHidden;
   // תמונות/קבצי ייחוס אופציונליים (דף עבודה ריק למבחן, או תקן ניקיון לדוגמה)
   // שההורה מצרף בעת יצירת המשימה — כמות מותרת תלוית-מסלול (ראו uploadLimitsFor)
   const [referencePhotos, setReferencePhotos] = useState<File[]>([]);
@@ -592,7 +600,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
           <div className="w-full rounded-2xl border border-amber-400/30 bg-gradient-to-l from-amber-500/10 to-indigo-500/10 p-4 flex flex-col sm:flex-row sm:items-center gap-3" dir="rtl">
             <div className="flex-1 flex flex-col gap-0.5">
               <span className="text-amber-300 font-black text-sm">
-                ⏳ {daysLeftInTrial === 1 ? 'תקופת הניסיון מסתיימת מחר' : `נשארו ${daysLeftInTrial} ימים לתקופת הניסיון`}
+                ⏳ {trialDaysLeftLabel(daysLeftInTrial)}
               </span>
               <span className="text-slate-300 text-xs leading-relaxed">
                 אחרי הניסיון המשימות החוזרות יושהו, לא יהיו זמני יעד וקנסות חדשים, ובדיקות ה-AI יוגבלו. שום דבר לא נמחק.

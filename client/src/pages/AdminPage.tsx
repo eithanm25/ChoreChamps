@@ -346,6 +346,8 @@ interface FamilyDetail {
   trial: { startedAt: string | null; endsAt: string | null; source: string | null };
   aiChecks: { freeUsed: number; freeLimit: number; trialUsed: number; trialLimit: number; lifetimeTotal: number };
   freePdfUsed: number;
+  /** Only for families listed in PLANS_ENFORCED_FAMILY_IDS (and without a real subscription). */
+  testToolsAllowed: boolean;
   aiCost: { calls: number; totalUsd: number; thisMonthUsd: number };
   events: Array<{ name: string; plan: string | null; props: Record<string, unknown> | null; createdAt: string }>;
 }
@@ -357,8 +359,77 @@ function formatProps(props: Record<string, unknown> | null): string {
     .join(' · ');
 }
 
+const TEST_STATES: Array<{ state: string; label: string }> = [
+  { state: 'free', label: 'חינמי (בלי ניסיון)' },
+  { state: 'trial_day_1', label: 'ניסיון — יום 1' },
+  { state: 'trial_day_10', label: 'ניסיון — יום 10' },
+  { state: 'trial_day_13', label: 'ניסיון — יום 13' },
+  { state: 'trial_expired', label: 'ניסיון הסתיים' },
+  { state: 'premium', label: 'פרימיום (בלי תשלום)' },
+];
+
+/** TEST ONLY — shown only for test families (the server refuses everything else anyway). */
+function TestStatePanel({ familyId, onChanged }: { familyId: string; onChanged: (message: string) => void }) {
+  const [resetUsage, setResetUsage] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const apply = async (state: string, label: string) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await api.post<{ pushSent: boolean; trialEndedRecorded: boolean; quietHours: boolean }>(
+        `/api/admin/families/${familyId}/test-state`,
+        { state, resetUsage },
+      );
+      const notes = [`✅ המשפחה עכשיו: ${label}`];
+      if (res.data.pushSent) notes.push('נשלחה התראת סוף ניסיון להורים');
+      if (res.data.trialEndedRecorded) notes.push('נרשם אירוע "ניסיון הסתיים"');
+      if (res.data.quietHours && (state === 'trial_day_10' || state === 'trial_day_13')) {
+        notes.push('עכשיו שעות שקטות (21:00–9:00) — ההתראה תישלח אוטומטית אחרי 9:00');
+      }
+      onChanged(notes.join(' · '));
+    } catch {
+      setMessage('❌ השינוי נכשל');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border border-dashed border-amber-400/40 bg-amber-500/5 p-4 flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-amber-300 font-black text-sm">🧪 משפחת בדיקה — שינוי מצב מסלול</span>
+        <span className="text-slate-400 text-[11px]">
+          זמין רק למשפחות שמופיעות ב-PLANS_ENFORCED_FAMILY_IDS. פרימיום כאן לא כולל תשלום. אחרי שינוי, רעננו את האפליקציה בטאב של משפחת הבדיקה.
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {TEST_STATES.map((t) => (
+          <button
+            key={t.state}
+            type="button"
+            disabled={busy}
+            onClick={() => apply(t.state, t.label)}
+            className="px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold disabled:opacity-50"
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <label className="flex items-center gap-2 text-slate-300 text-xs cursor-pointer select-none">
+        <input type="checkbox" checked={resetUsage} onChange={() => setResetUsage((v) => !v)} className="accent-amber-400" />
+        לאפס גם את מוני בדיקות ה-AI וה-PDF (חינמי וניסיון)
+      </label>
+      {message && <p className="text-slate-200 text-xs">{message}</p>}
+    </div>
+  );
+}
+
 function FamilyPage({ familyId, onBack }: { familyId: string; onBack: () => void }) {
-  const { data, loading, error } = useAdminData<FamilyDetail>(`/api/admin/families/${familyId}`);
+  const [version, setVersion] = useState(0);
+  const [testMessage, setTestMessage] = useState<string | null>(null);
+  const { data, loading, error } = useAdminData<FamilyDetail>(`/api/admin/families/${familyId}?v=${version}`);
   return (
     <div className="flex flex-col gap-4">
       <button type="button" onClick={onBack} className="self-start text-indigo-300 hover:text-indigo-200 text-sm font-bold">→ חזרה</button>
@@ -379,6 +450,16 @@ function FamilyPage({ familyId, onBack }: { familyId: string; onBack: () => void
             />
             <Stat label="עלות AI" value={usd(data.aiCost.totalUsd)} hint={`החודש ${usd(data.aiCost.thisMonthUsd)} · ${data.aiCost.calls} קריאות`} />
           </div>
+          {testMessage && <p className="text-emerald-300 text-xs bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">{testMessage}</p>}
+          {data.testToolsAllowed && (
+            <TestStatePanel
+              familyId={data.familyId}
+              onChanged={(message) => {
+                setTestMessage(message);
+                setVersion((v) => v + 1);
+              }}
+            />
+          )}
           <h3 className="text-white font-black text-sm mt-2">ציר זמן ({data.events.length})</h3>
           <Table
             head={['מתי', 'אירוע', 'מסלול', 'פרטים']}

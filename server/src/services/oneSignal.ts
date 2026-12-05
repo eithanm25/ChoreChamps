@@ -146,13 +146,18 @@ function parentRewardUrl(rewardId: string): string | null {
 
 /**
  * Trial ending soon (day 10 and day 13 of the trial) — parents only. Opens the
- * dashboard straight on the upgrade screen.
+ * dashboard straight on the upgrade screen. `daysLeft` counts today.
  */
 export function notifyTrialEnding(familyId: string, daysLeft: number): void {
   const base = appBaseUrl();
   sendPushInBackground({
     context: 'trial-ending',
-    title: daysLeft <= 1 ? '⏳ תקופת הניסיון מסתיימת מחר' : `⏳ נשארו ${daysLeft} ימים לתקופת הניסיון`,
+    title:
+      daysLeft <= 1
+        ? '⏳ תקופת הניסיון מסתיימת היום'
+        : daysLeft === 2
+          ? '⏳ תקופת הניסיון מסתיימת מחר'
+          : `⏳ נשארו ${daysLeft} ימים לתקופת הניסיון`,
     body: 'אחרי הניסיון המשימות החוזרות יושהו ובדיקות ה-AI יוגבלו — שום דבר לא נמחק. לחצו כדי להמשיך עם צ׳אמפ',
     filters: familyRoleTag(familyId, 'parent'),
     url: base ? `${base}/parent-dashboard?upgrade=trial_ending` : null,

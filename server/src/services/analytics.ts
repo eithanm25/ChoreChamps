@@ -30,6 +30,8 @@ export const EVENT_NAMES = [
   'ai_check_skipped_no_quota',
   // Admin dashboard access (userId = the admin; props.section, props.target_family)
   'admin_viewed',
+  // Admin test tool: a test family's plan state was set (props.state)
+  'admin_test_state_set',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];

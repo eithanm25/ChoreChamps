@@ -8,9 +8,10 @@ import { plansEnforced } from './plans';
 /**
  * Trial notices, run hourly from index.ts:
  *
- *  - "4 days left" push (day 10 of a 14-day trial) and "ends tomorrow" push
- *    (day 13) to the parents — push only, no email; the in-app banner is on
- *    the client (ParentDashboard). Skipped for families that already
+ *  - Day-10 push ("5 days left", counting today) and day-13 push ("ends
+ *    tomorrow") of a 14-day trial — measured from the end, so a 30-day
+ *    referral trial gets them in its last 5 and 2 days too — to the parents,
+ *    push only, no email; the in-app banner is on the client (ParentDashboard). Skipped for families that already
  *    upgraded. Sent only between 09:00 and 21:00 Israel time; if the day-10
  *    one was missed, only the day-13 one goes out.
  *  - trial_ended event once the trial is over (props.converted: upgraded
@@ -22,8 +23,9 @@ import { plansEnforced } from './plans';
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const FIRST_NOTICE_DAYS_LEFT = 4;
-export const LAST_NOTICE_DAYS_LEFT = 1;
+/** Days left, counting today (ceil): 5 on day 10 of 14, 2 on day 13. */
+export const FIRST_NOTICE_DAYS_LEFT = 5;
+export const LAST_NOTICE_DAYS_LEFT = 2;
 
 const STAGE_FIRST_SENT = 1;
 const STAGE_LAST_SENT = 2;
@@ -61,44 +63,65 @@ export function dueTrialNotice(
   return null;
 }
 
+function canPushAt(now: Date): boolean {
+  const hour = israelHour(now);
+  return hour >= SEND_FROM_HOUR && hour < SEND_UNTIL_HOUR;
+}
+
+/** Sends/records whatever is due for one family. Returns what was done. */
+async function handleFamily(family: Family, now: Date, canPush: boolean): Promise<TrialNotice | null> {
+  if (!plansEnforced(family.id)) return null;
+  const notice = dueTrialNotice(family, now, canPush);
+  if (!notice) return null;
+
+  const claim = await AppDataSource.getRepository(Family)
+    .createQueryBuilder()
+    .update(Family)
+    .set({ trialNoticeStage: notice.stage })
+    .where('id = :id AND "trialNoticeStage" < :stage', { id: family.id, stage: notice.stage })
+    .execute();
+  if (!claim.affected) return null;
+
+  if (notice.stage === STAGE_ENDED) {
+    const converted = family.tier === SubscriptionTier.PREMIUM;
+    trackEvent('trial_ended', {
+      familyId: family.id,
+      plan: converted ? 'premium' : 'free',
+      props: { converted, source: family.trialSource ?? 'unknown' },
+    });
+  } else {
+    notifyTrialEnding(family.id, notice.daysLeft);
+  }
+  return notice;
+}
+
 let running = false;
 
 export async function checkTrialLifecycle(now = new Date()): Promise<void> {
   if (running) return;
   running = true;
   try {
-    const repo = AppDataSource.getRepository(Family);
-    const families = await repo.find({
+    const families = await AppDataSource.getRepository(Family).find({
       where: { trialEndsAt: Not(IsNull()), trialNoticeStage: LessThan(STAGE_ENDED) },
     });
-    const hour = israelHour(now);
-    const canPush = hour >= SEND_FROM_HOUR && hour < SEND_UNTIL_HOUR;
-
+    const canPush = canPushAt(now);
     for (const family of families) {
-      if (!plansEnforced(family.id)) continue;
-      const notice = dueTrialNotice(family, now, canPush);
-      if (!notice) continue;
-
-      const claim = await repo
-        .createQueryBuilder()
-        .update(Family)
-        .set({ trialNoticeStage: notice.stage })
-        .where('id = :id AND "trialNoticeStage" < :stage', { id: family.id, stage: notice.stage })
-        .execute();
-      if (!claim.affected) continue;
-
-      if (notice.stage === STAGE_ENDED) {
-        const converted = family.tier === SubscriptionTier.PREMIUM;
-        trackEvent('trial_ended', {
-          familyId: family.id,
-          plan: converted ? 'premium' : 'free',
-          props: { converted, source: family.trialSource ?? 'unknown' },
-        });
-      } else {
-        notifyTrialEnding(family.id, notice.daysLeft);
-      }
+      await handleFamily(family, now, canPush);
     }
   } finally {
     running = false;
   }
+}
+
+/**
+ * The same check for one family, right now (the admin test tool uses it so
+ * a test family's push / trial_ended happens without waiting for the hourly run).
+ */
+export async function checkTrialNoticeForFamily(
+  familyId: string,
+  now = new Date(),
+): Promise<{ notice: TrialNotice | null; quietHours: boolean }> {
+  const family = await AppDataSource.getRepository(Family).findOne({ where: { id: familyId } });
+  const canPush = canPushAt(now);
+  return { notice: family ? await handleFamily(family, now, canPush) : null, quietHours: !canPush };
 }

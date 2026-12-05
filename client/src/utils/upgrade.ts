@@ -71,7 +71,17 @@ export function onOpenUpgrade(handler: (feature: UpgradeFeature) => void): () =>
   return () => window.removeEventListener(OPEN_EVENT, listener);
 }
 
-/** Whole days left in a trial (rounded up), or null when not in a trial. */
+/** Banner from day 10 of a 14-day trial (5 days left, counting today). Same as the server's FIRST_NOTICE_DAYS_LEFT. */
+export const TRIAL_BANNER_DAYS_LEFT = 5;
+
+/** "נשארו 5 ימים לתקופת הניסיון" / "...מסתיימת מחר" / "...מסתיימת היום". */
+export function trialDaysLeftLabel(daysLeft: number): string {
+  if (daysLeft <= 1) return 'תקופת הניסיון מסתיימת היום';
+  if (daysLeft === 2) return 'תקופת הניסיון מסתיימת מחר';
+  return `נשארו ${daysLeft} ימים לתקופת הניסיון`;
+}
+
+/** Days left in a trial, counting today (rounded up), or null when not in a trial. */
 export function trialDaysLeft(trialEndsAt: string | null | undefined, now = Date.now()): number | null {
   if (!trialEndsAt) return null;
   const ms = new Date(trialEndsAt).getTime() - now;

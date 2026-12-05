@@ -1,14 +1,16 @@
 import { Router, Response } from 'express';
 import { AppDataSource } from '../data-source';
-import { Family } from '../entities/Family';
+import { Family, SubscriptionTier } from '../entities/Family';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { requireAdmin } from '../middleware/admin';
 import { trackEvent } from '../services/analytics';
 import { buildAiCostReport } from '../services/aiCostReport';
-import { currentPlan, FREE_AI_CHECKS, TRIAL_AI_CHECKS, type Plan } from '../services/plans';
+import { currentPlan, FREE_AI_CHECKS, isPlanTestFamily, TRIAL_AI_CHECKS, TRIAL_DAYS, type Plan } from '../services/plans';
+import { checkTrialNoticeForFamily } from '../services/trialLifecycle';
 
 /**
- * Admin dashboard API (/api/admin) — read-only. Every route checks admin
+ * Admin dashboard API (/api/admin) — read-only, except the test tool
+ * (POST /families/:id/test-state), which only works on test families. Every route checks admin
  * status on the server (requireAuth + requireAdmin, see middleware/admin.ts);
  * non-admins get a 404. Families are shown by id and parent email only —
  * never children's names or photos, homework, or store product data. Every
@@ -235,11 +237,97 @@ router.get('/families/:id', async (req: AuthenticatedRequest, res: Response) => 
         lifetimeTotal: family.aiUsageCount,
       },
       freePdfUsed: family.freePdfUsed,
+      testToolsAllowed: isPlanTestFamily(familyId) && !family.paddleSubscriptionId,
       aiCost: { calls: Number(ai[0]?.calls ?? 0), totalUsd: Number(ai[0]?.usd ?? 0), thisMonthUsd: Number(ai[0]?.month_usd ?? 0) },
       events,
     });
   } catch (err) {
     send500(res, 'family', err);
+  }
+});
+
+const TEST_STATES = ['free', 'trial_day_1', 'trial_day_10', 'trial_day_13', 'trial_expired', 'premium'] as const;
+type TestState = (typeof TEST_STATES)[number];
+const TRIAL_DAY: Partial<Record<TestState, number>> = { trial_day_1: 1, trial_day_10: 10, trial_day_13: 13 };
+
+/**
+ * POST /api/admin/families/:id/test-state — { state, resetUsage? }
+ * TEST ONLY: puts a test family into a plan state so the plans can be tried
+ * in the browser. Refused (404) unless the family is explicitly listed in
+ * PLANS_ENFORCED_FAMILY_IDS and has no real Paddle subscription — it can
+ * never touch a real family. Trial states start a 14-day trial on that day
+ * (and reset the trial notices, so the day-10/13 push goes out again);
+ * 'premium' only sets the tier, no payment. The family's trial push /
+ * trial_ended is checked right away instead of waiting for the hourly run.
+ */
+router.post('/families/:id/test-state', async (req: AuthenticatedRequest, res: Response) => {
+  const familyId = req.params.id as string;
+  const { state, resetUsage } = (req.body ?? {}) as { state?: unknown; resetUsage?: unknown };
+  if (!UUID.test(familyId) || !isPlanTestFamily(familyId)) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+  if (typeof state !== 'string' || !TEST_STATES.includes(state as TestState)) {
+    res.status(400).json({ error: 'מצב לא מוכר' });
+    return;
+  }
+  try {
+    const repo = AppDataSource.getRepository(Family);
+    const family = await repo.findOne({ where: { id: familyId } });
+    if (!family) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    if (family.paddleSubscriptionId) {
+      res.status(409).json({ error: 'למשפחה הזו יש מנוי אמיתי — כלי הבדיקה לא משנה אותה' });
+      return;
+    }
+
+    const now = Date.now();
+    const noTrial = { trialStartedAt: null, trialEndsAt: null, trialSource: null, trialNoticeStage: 0 };
+    let patch: Partial<Family>;
+    const day = TRIAL_DAY[state as TestState];
+    if (day) {
+      // A minute into that day: day 10 → 5 days left (counting today), day 13 → 2.
+      const startedAt = new Date(now - (day - 1) * DAY_MS - 60_000);
+      patch = {
+        tier: SubscriptionTier.FREE,
+        trialStartedAt: startedAt,
+        trialEndsAt: new Date(startedAt.getTime() + TRIAL_DAYS * DAY_MS),
+        trialSource: 'test',
+        trialNoticeStage: 0,
+      };
+    } else if (state === 'trial_expired') {
+      // Ended an hour ago, reminders already sent — the next check records trial_ended.
+      patch = {
+        tier: SubscriptionTier.FREE,
+        trialStartedAt: new Date(now - TRIAL_DAYS * DAY_MS - 60 * 60_000),
+        trialEndsAt: new Date(now - 60 * 60_000),
+        trialSource: 'test',
+        trialNoticeStage: 2,
+      };
+    } else if (state === 'premium') {
+      patch = { tier: SubscriptionTier.PREMIUM, ...noTrial };
+    } else {
+      patch = { tier: SubscriptionTier.FREE, ...noTrial };
+    }
+    if (resetUsage === true) {
+      Object.assign(patch, { freeAiUsed: 0, trialAiUsed: 0, freePdfUsed: 0 });
+    }
+    await repo.update({ id: familyId }, patch);
+    trackEvent('admin_test_state_set', { userId: req.user!.id, familyId: null, props: { state, target_family: familyId, reset_usage: resetUsage === true } });
+
+    const check = day || state === 'trial_expired' ? await checkTrialNoticeForFamily(familyId) : null;
+    const notice = check?.notice ?? null;
+    res.json({
+      state,
+      plan: currentPlan({ id: familyId, tier: patch.tier ?? family.tier, trialEndsAt: patch.trialEndsAt ?? null }),
+      pushSent: !!notice && notice.stage !== 3,
+      trialEndedRecorded: notice?.stage === 3,
+      quietHours: check?.quietHours ?? false,
+    });
+  } catch (err) {
+    send500(res, 'test-state', err);
   }
 });
 
