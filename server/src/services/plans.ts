@@ -20,6 +20,10 @@ import { MAX_EXECUTION_PHOTOS_BY_TIER, MAX_REFERENCE_PHOTOS_BY_TIER } from '../u
  * deadlines for everyone, 5 lifetime AI checks and no PDFs on Free) and no
  * trials are granted — so this code can ship before the upgrade screens. See
  * scripts/launchPlans.ts for turning it on.
+ *
+ * PLANS_ENFORCED_FAMILY_IDS (env, comma-separated family ids) turns the rules
+ * on for just those families while the global switch is off — for testing on
+ * production, or a soft launch.
  */
 
 export type Plan = 'free' | 'trial' | 'premium';
@@ -31,15 +35,21 @@ export const FREE_PDF_MAX_PAGES = 3;
 export const TRIAL_DAYS = 14;
 export const REFERRAL_TRIAL_DAYS = 30;
 
-export function plansEnforced(): boolean {
-  return process.env.PLANS_ENFORCED === 'true';
+/** Whether plan rules apply — everywhere, or (with familyId) for that family. */
+export function plansEnforced(familyId?: string): boolean {
+  if (process.env.PLANS_ENFORCED === 'true') return true;
+  if (!familyId) return false;
+  return (process.env.PLANS_ENFORCED_FAMILY_IDS ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .includes(familyId);
 }
 
-type PlanFields = Pick<Family, 'tier' | 'trialEndsAt' | 'freeAiUsed' | 'trialAiUsed' | 'freePdfUsed'>;
+type PlanFields = Pick<Family, 'id' | 'tier' | 'trialEndsAt' | 'freeAiUsed' | 'trialAiUsed' | 'freePdfUsed'>;
 
-export function currentPlan(family: Pick<Family, 'tier' | 'trialEndsAt'>, now = new Date()): Plan {
+export function currentPlan(family: Pick<Family, 'id' | 'tier' | 'trialEndsAt'>, now = new Date()): Plan {
   if (family.tier === SubscriptionTier.PREMIUM) return 'premium';
-  if (plansEnforced() && family.trialEndsAt && family.trialEndsAt.getTime() > now.getTime()) return 'trial';
+  if (plansEnforced(family.id) && family.trialEndsAt && family.trialEndsAt.getTime() > now.getTime()) return 'trial';
   return 'free';
 }
 
@@ -96,7 +106,7 @@ export function entitlementsFor(family: PlanFields, now = new Date()): Entitleme
       pdfMaxPages: MAX_PDF_PAGES,
     };
   }
-  if (!plansEnforced()) {
+  if (!plansEnforced(family.id)) {
     // Rules from before plans existed.
     return {
       ...common,

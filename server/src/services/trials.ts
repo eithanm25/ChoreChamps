@@ -62,7 +62,7 @@ export async function startTrialForNewFamily(
   founder: User,
   options: { days?: number; source?: 'signup' | 'referral' } = {},
 ): Promise<boolean> {
-  if (!plansEnforced()) return false;
+  if (!plansEnforced(family.id)) return false;
 
   const source = options.source ?? 'signup';
   if (founder.email && (await hadTrialBefore(founder.email))) {

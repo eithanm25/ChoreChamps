@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { directUploadLimiter } from '../middleware/rateLimit';
 import { UserRole } from '../entities/User';
-import { entitlementsFor } from '../services/plans';
+import { entitlementsFor, plansEnforced } from '../services/plans';
 import { trackEvent } from '../services/analytics';
 import { createPendingPdfUpload, MAX_DIRECT_PDF_BYTES, type DirectUploadPurpose } from '../services/directUploads';
 
@@ -40,7 +40,10 @@ router.post('/pdf-url', requireAuth, directUploadLimiter, async (req: Authentica
   const entitlements = entitlementsFor(user.family);
   if (!entitlements.pdfUploads) {
     trackEvent('upgrade_gate_hit', { familyId: user.family.id, userId: user.id, plan: entitlements.plan, props: { feature: 'pdf' } });
-    res.status(403).json({ error: 'העלאת קבצי PDF זמינה במנוי צ׳אמפ — במסלול החינמי אפשר לצרף תמונות', upgrade: 'pdf' });
+    const error = plansEnforced(user.family.id) && entitlements.plan === 'free'
+      ? 'ניצלתם את קובץ ה-PDF של המסלול החינמי — במנוי צ׳אמפ אפשר לצרף PDF לכל משימה. אפשר להמשיך עם תמונות'
+      : 'העלאת קבצי PDF זמינה במנוי צ׳אמפ — במסלול החינמי אפשר לצרף תמונות';
+    res.status(403).json({ error, upgrade: 'pdf' });
     return;
   }
 
