@@ -16,6 +16,7 @@ import storeRoutes from './routes/store.routes';
 import { authLimiter } from './middleware/rateLimit';
 import { checkDeadlineReminders } from './services/deadlineReminders';
 import { checkRewardAlerts } from './services/rewardAlerts';
+import { checkTrialLifecycle } from './services/trialLifecycle';
 import { drainBackgroundJobs } from './services/backgroundJobs';
 
 dotenv.config();
@@ -138,6 +139,16 @@ async function bootstrap(): Promise<void> {
     };
     setTimeout(runRewardAlerts, REWARD_ALERTS_FIRST_RUN_MS);
     setInterval(runRewardAlerts, REWARD_ALERTS_INTERVAL_MS);
+
+    // Trial-ending pushes (day 10 / day 13) and the trial_ended event — same
+    // hourly cadence (trialLifecycle.ts).
+    const runTrialLifecycle = () => {
+      checkTrialLifecycle().catch((err) => {
+        console.error('[trialLifecycle] check failed:', err);
+      });
+    };
+    setTimeout(runTrialLifecycle, REWARD_ALERTS_FIRST_RUN_MS);
+    setInterval(runTrialLifecycle, REWARD_ALERTS_INTERVAL_MS);
   } catch (error) {
     console.error('Failed to start server:', error);
     process.exit(1);

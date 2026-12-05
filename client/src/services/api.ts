@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { openUpgradeFromServer } from '../utils/upgrade';
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 
@@ -39,6 +40,14 @@ api.interceptors.response.use(
       localStorage.removeItem('user');
       if (window.location.pathname !== '/') {
         window.location.assign('/');
+      }
+    }
+    // A locked feature (403 with `upgrade: <feature>`) opens the shared
+    // upgrade screen — only the parent dashboard listens for it.
+    if (axios.isAxiosError(error) && error.response?.status === 403) {
+      const data: unknown = error.response.data;
+      if (data && typeof data === 'object' && 'upgrade' in data) {
+        openUpgradeFromServer((data as { upgrade: unknown }).upgrade);
       }
     }
     return Promise.reject(error);

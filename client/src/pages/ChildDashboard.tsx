@@ -101,7 +101,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
   // להעלות קבצים/PDF קיימים (Premium), וכמה תמונות מותר לצרף להגשה
   const [familyInfo, setFamilyInfo] = useState<FamilyInfo | null>(null);
   const familyTier = familyInfo?.tier ?? 'free';
-  const { maxExecution: maxExecutionPhotos, pdf: allowPdfUploads } = uploadLimitsFor(familyInfo);
+  const { maxExecution: maxExecutionPhotos, pdf: allowPdfUploads, pdfLimits } = uploadLimitsFor(familyInfo);
 
   // מעקב אחר כל ה-blob URLs שנוצרו כדי לנקות אותם גם אם הרכיב יורד מהמסך באמצע הגשה
   const previewUrlsRef = useRef<string[]>([]);
@@ -161,7 +161,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
       return;
     }
 
-    const { accepted, errors } = await checkPdfPageLimits(picked, selectedPhotos);
+    const { accepted, errors } = await checkPdfPageLimits(picked, selectedPhotos, pdfLimits);
     if (errors.length > 0) {
       notifyError(errors.join('\n'));
     }
@@ -317,7 +317,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
         ) : null}
         {allowPdfUploads && (
           <p className="text-indigo-300/80 text-[11px] leading-relaxed text-center">
-            🤖 אפשר לצרף קבצי PDF של עד {MAX_PDF_PAGES} עמודים בסך הכל — ה-AI יקרא כל עמוד.
+            🤖 אפשר לצרף {pdfLimits.maxFiles === 1 ? 'קובץ PDF אחד' : 'קבצי PDF'} של עד {pdfLimits.maxPages ?? MAX_PDF_PAGES} עמודים בסך הכל — ה-AI יקרא כל עמוד.
           </p>
         )}
         {allowPdfUploads ? null : (

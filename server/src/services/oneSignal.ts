@@ -144,6 +144,21 @@ function parentRewardUrl(rewardId: string): string | null {
   return base ? `${base}/parent-dashboard?tab=rewards&reward=${encodeURIComponent(rewardId)}` : null;
 }
 
+/**
+ * Trial ending soon (day 10 and day 13 of the trial) — parents only. Opens the
+ * dashboard straight on the upgrade screen.
+ */
+export function notifyTrialEnding(familyId: string, daysLeft: number): void {
+  const base = appBaseUrl();
+  sendPushInBackground({
+    context: 'trial-ending',
+    title: daysLeft <= 1 ? '⏳ תקופת הניסיון מסתיימת מחר' : `⏳ נשארו ${daysLeft} ימים לתקופת הניסיון`,
+    body: 'אחרי הניסיון המשימות החוזרות יושהו ובדיקות ה-AI יוגבלו — שום דבר לא נמחק. לחצו כדי להמשיך עם צ׳אמפ',
+    filters: familyRoleTag(familyId, 'parent'),
+    url: base ? `${base}/parent-dashboard?upgrade=trial_ending` : null,
+  });
+}
+
 /** "2 שעות" / "45 דקות" / "שעה ו-30 דקות" — used both for the deadline note on a freshly-published task and for the reminder push. */
 function formatDurationHebrew(ms: number): string {
   const totalMinutes = Math.max(0, Math.round(ms / 60_000));

@@ -73,6 +73,14 @@ export class Family {
   @Column({ type: 'varchar', length: 16, nullable: true })
   trialSource!: string | null;
 
+  /**
+   * Trial notices already handled (services/trialLifecycle.ts): 0 none,
+   * 1 = "4 days left" push sent (day 10 of 14), 2 = "ends tomorrow" push
+   * sent (day 13), 3 = trial ended (trial_ended event recorded).
+   */
+  @Column({ type: 'smallint', default: 0 })
+  trialNoticeStage!: number;
+
   /** Unique code for inviting additional co-parents. */
   @Column({ type: 'varchar', length: 32, unique: true, nullable: true })
   parentInviteCode!: string | null;

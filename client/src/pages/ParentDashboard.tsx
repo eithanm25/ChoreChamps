@@ -16,6 +16,8 @@ import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import type { FamilyInfo } from '../types/family';
 import { uploadLimitsFor } from '../types/family';
+import LockedFeature from '../components/LockedFeature';
+import { isUpgradeFeature, onOpenUpgrade, openUpgrade, trialDaysLeft, type UpgradeFeature } from '../utils/upgrade';
 import type { TaskFrequency } from '../types/task';
 import { splitBalance } from '../utils/balance';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
@@ -57,20 +59,21 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   const { requestConfirm, confirmDialog } = useConfirmDialog();
   const [loading, setLoading] = useState(true);
   // קישור מהתראה (למשל "הגיע הזמן להזמין"): ‎/parent-dashboard?tab=rewards&reward=<id>
+  // או מהתראת סוף הניסיון: ‎/parent-dashboard?upgrade=trial_ending
   const [deepLink] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return { tab: params.get('tab'), rewardId: params.get('reward') };
+    return { tab: params.get('tab'), rewardId: params.get('reward'), upgrade: params.get('upgrade') };
   });
   const [mainTab, setMainTab] = useState<MainTab>(deepLink.tab === 'rewards' ? 'rewards' : 'family');
   useEffect(() => {
     // מנקים את הפרמטרים מהכתובת, כדי שרענון הדף לא יקפוץ שוב לאותו תגמול
-    if (deepLink.tab || deepLink.rewardId) {
+    if (deepLink.tab || deepLink.rewardId || deepLink.upgrade) {
       window.history.replaceState(window.history.state, '', window.location.pathname);
     }
   }, [deepLink]);
   // פאנל הגדרות פרופיל (אווטאר, סיסמה, קוד משפחה) ומסך שדרוג מסלול — נפתחים מכותרת הדף
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
+  const [subscriptionOpen, setSubscriptionOpen] = useState(() => isUpgradeFeature(deepLink.upgrade));
   const [helpOpen, setHelpOpen] = useState(false);
   const [form, setForm] = useState({ name: '', password: '' });
   const [inviteLink, setInviteLink] = useState<string | null>(null);
@@ -85,7 +88,23 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   // מסלול המנוי ומכסת בדיקות ה-AI — נטענים מ-/api/family/me ומשפיעים על טופס פרסום המשימה למטה
   const [familyInfo, setFamilyInfo] = useState<FamilyInfo | null>(null);
   const familyTier = familyInfo?.tier ?? 'free';
-  const { maxReference: maxReferencePhotos, pdf: allowReferencePdf } = uploadLimitsFor(familyInfo);
+  const { maxReference: maxReferencePhotos, pdf: allowReferencePdf, pdfLimits } = uploadLimitsFor(familyInfo);
+  // מה מותר במסלול הנוכחי — בלי מידע מהשרת (טעינה ראשונה) הכל פתוח, והשרת אוכף בכל מקרה
+  const recurringLocked = familyInfo?.entitlements?.recurringTasks === false;
+  const deadlinesLocked = familyInfo?.entitlements?.deadlines === false;
+  // מסך השדרוג המשותף: נפתח מכל פקד נעול, מתשובת 403 של השרת, מההגדרות או מבאנר הניסיון
+  const [upgradeFeature, setUpgradeFeature] = useState<UpgradeFeature>(() =>
+    isUpgradeFeature(deepLink.upgrade) ? deepLink.upgrade : 'general',
+  );
+  useEffect(() => onOpenUpgrade((feature) => {
+    setUpgradeFeature(feature);
+    setSubscriptionOpen(true);
+  }), []);
+  // באנר סוף הניסיון: מ-4 ימים לפני הסוף (יום 10 מתוך 14), אפשר להסתיר עד מחר
+  const daysLeftInTrial = familyInfo?.plan === 'trial' ? trialDaysLeft(familyInfo.trialEndsAt) : null;
+  const trialBannerKey = `trialBannerHidden:${new Date().toDateString()}`;
+  const [trialBannerHidden, setTrialBannerHidden] = useState(() => localStorage.getItem(trialBannerKey) === '1');
+  const showTrialBanner = daysLeftInTrial !== null && daysLeftInTrial <= 4 && !trialBannerHidden;
   // תמונות/קבצי ייחוס אופציונליים (דף עבודה ריק למבחן, או תקן ניקיון לדוגמה)
   // שההורה מצרף בעת יצירת המשימה — כמות מותרת תלוית-מסלול (ראו uploadLimitsFor)
   const [referencePhotos, setReferencePhotos] = useState<File[]>([]);
@@ -268,7 +287,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       return;
     }
 
-    const { accepted, errors } = await checkPdfPageLimits(picked, referencePhotos);
+    const { accepted, errors } = await checkPdfPageLimits(picked, referencePhotos, pdfLimits);
     if (errors.length > 0) {
       notifyError(errors.join('\n'));
     }
@@ -528,7 +547,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
             onAvatarChange={(avatarUrl) => onUserUpdate?.({ avatarUrl })}
             onOpenSubscription={() => {
               setSettingsOpen(false);
-              setSubscriptionOpen(true);
+              openUpgrade('general');
             }}
             onAccountDeleted={onLogout}
           />
@@ -544,8 +563,43 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
               onClose={() => setSubscriptionOpen(false)}
               familyId={user.familyId ?? null}
               email={user.email}
+              feature={upgradeFeature}
+              plan={familyInfo?.plan}
+              trialEndsAt={familyInfo?.trialEndsAt}
             />
           </Suspense>
+        )}
+
+        {showTrialBanner && (
+          <div className="w-full rounded-2xl border border-amber-400/30 bg-gradient-to-l from-amber-500/10 to-indigo-500/10 p-4 flex flex-col sm:flex-row sm:items-center gap-3" dir="rtl">
+            <div className="flex-1 flex flex-col gap-0.5">
+              <span className="text-amber-300 font-black text-sm">
+                ⏳ {daysLeftInTrial === 1 ? 'תקופת הניסיון מסתיימת מחר' : `נשארו ${daysLeftInTrial} ימים לתקופת הניסיון`}
+              </span>
+              <span className="text-slate-300 text-xs leading-relaxed">
+                אחרי הניסיון המשימות החוזרות יושהו, לא יהיו זמני יעד וקנסות חדשים, ובדיקות ה-AI יוגבלו. שום דבר לא נמחק.
+              </span>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openUpgrade('trial_ending')}
+                className="px-4 py-2 rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 text-white text-xs font-black shadow-lg hover:from-indigo-600 hover:to-violet-600 transition-all"
+              >
+                המשיכו עם צ׳אמפ 🚀
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.setItem(trialBannerKey, '1');
+                  setTrialBannerHidden(true);
+                }}
+                className="px-3 py-2 rounded-full bg-slate-800 text-slate-400 text-xs font-bold hover:bg-slate-700 transition-all"
+              >
+                אחר כך
+              </button>
+            </div>
+          </div>
         )}
 
         <nav className="bg-slate-800/40 p-1.5 rounded-2xl sm:rounded-full ring-1 ring-slate-700/50 flex flex-col sm:flex-row gap-2 w-full sm:max-w-lg">
@@ -811,7 +865,10 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                       </select>
                     </div>
 
-                    {/* 🔁 משימה מחזורית — יוצרת אוטומטית מופע חדש וזהה כל יום/שבוע/חודש */}
+                    {/* 🔁 משימה מחזורית — יוצרת אוטומטית מופע חדש וזהה כל יום/שבוע/חודש (נעול במסלול החינמי) */}
+                    {recurringLocked ? (
+                      <LockedFeature feature="recurring" label="משימה מחזורית" />
+                    ) : (
                     <div className={`flex flex-col gap-2 p-3 rounded-xl border transition-all ${
                       taskForm.isRecurring ? 'bg-indigo-950/20 border-indigo-500/30' : 'bg-slate-800/40 border-slate-700/50'
                     }`}>
@@ -848,8 +905,12 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                         </div>
                       )}
                     </div>
+                    )}
 
-                    {/* ⏰ טיימר יעד — אם לא מושלם בזמן, המשימה חוזרת ללוח הפתוח וגובה קנס */}
+                    {/* ⏰ טיימר יעד — אם לא מושלם בזמן, המשימה חוזרת ללוח הפתוח וגובה קנס (נעול במסלול החינמי) */}
+                    {deadlinesLocked ? (
+                      <LockedFeature feature="deadlines" label="משימה עם טיימר יעד וקנס איחור" />
+                    ) : (
                     <div className={`flex flex-col gap-2 p-3 rounded-xl border transition-all ${
                       taskForm.hasDeadline ? 'bg-indigo-950/20 border-indigo-500/30' : 'bg-slate-800/40 border-slate-700/50'
                     }`}>
@@ -918,6 +979,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                         </div>
                       )}
                     </div>
+                    )}
 
                     {/* תמונות/קבצי ייחוס אופציונליים — דף עבודה/מבחן ריק, או תקן ניקיון לדוגמה */}
                     <div className="flex flex-col gap-1">
@@ -962,8 +1024,11 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                       )}
                       {allowReferencePdf && (
                         <p className="text-indigo-300/80 text-[11px] leading-relaxed">
-                          🤖 בדיקת ה-AI קוראת כל עמוד בקבצי PDF — עד {MAX_PDF_PAGES} עמודים בסך הכל למשימה, מספיק לכמעט כל דף עבודה או מבחן.
+                          🤖 בדיקת ה-AI קוראת כל עמוד בקבצי PDF — {pdfLimits.maxFiles === 1 ? `במסלול החינמי קובץ אחד של עד ${pdfLimits.maxPages} עמודים` : `עד ${MAX_PDF_PAGES} עמודים בסך הכל למשימה, מספיק לכמעט כל דף עבודה או מבחן`}.
                         </p>
+                      )}
+                      {familyInfo?.entitlements && !allowReferencePdf && (
+                        <LockedFeature feature="pdf" label="צירוף דף עבודה ב-PDF" compact />
                       )}
                       {referenceCameraOpen && (
                         <CameraCapture
@@ -1035,9 +1100,12 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                             נותרו לכם <span className="text-indigo-400 font-bold">{familyInfo.aiUsagesRemaining}</span> {familyInfo.plan === 'trial' ? 'בדיקות AI בתקופת הניסיון' : 'בדיקות AI חינמיות'} 💙 אפשר גם לכבות את הבדיקה למשימות פשוטות ולשמור אותן להמשך.
                           </p>
                         ) : (
-                          <p className="text-[11px] text-rose-400 leading-relaxed pr-6">
-                            נגמרו בדיקות ה-AI 🤖 משימות שיוגשו יחכו לאישור ידני שלכם. בפרימיום — בדיקות AI ללא הגבלה.
-                          </p>
+                          <div className="flex flex-col gap-1 pr-6">
+                            <p className="text-[11px] text-rose-400 leading-relaxed">
+                              נגמרו בדיקות ה-AI 🤖 משימות שיוגשו יחכו לאישור ידני שלכם.
+                            </p>
+                            <LockedFeature feature="ai_quota" compact />
+                          </div>
                         )
                       ) : (
                         familyInfo && (

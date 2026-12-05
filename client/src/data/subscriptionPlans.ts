@@ -100,13 +100,23 @@ export const PRICING_MATRIX_ROWS: PricingMatrixRow[] = [
     premium: { included: true },
   },
   {
-    criterion: 'עוזר אישי בינה מלאכותית (Unlimited Claude AI Assistant)',
-    free: { included: false, note: 'אישור הורים ידני ומסורבל' },
-    premium: { included: true, note: 'ניתוח תמונות, סיכום וציון מומלץ אוטומטי' },
+    criterion: 'משימות חוזרות — מתפרסמות אוטומטית כל יום, שבוע או חודש',
+    free: { included: false },
+    premium: { included: true },
+  },
+  {
+    criterion: 'זמן יעד למשימה, תזכורות לילדים וקנס איחור אוטומטי',
+    free: { included: false },
+    premium: { included: true },
+  },
+  {
+    criterion: 'בדיקת AI אוטומטית לכל הגשה',
+    free: { included: false, note: '5 בדיקות לניסיון, ואחר כך אישור ידני' },
+    premium: { included: true, note: 'ללא הגבלה — ניתוח תמונות, סיכום וציון מומלץ' },
   },
   {
     criterion: 'דפי עבודה ומבחנים בקבצי PDF — ה-AI בודק כל עמוד (עד 30 עמודים למשימה)',
-    free: { included: false },
+    free: { included: false, note: 'קובץ אחד בלבד, עד 3 עמודים' },
     premium: { included: true },
   },
   {
@@ -123,7 +133,8 @@ export const PLANS: PlanCard[] = [
     price: '0₪',
     priceNote: 'לתמיד, בחינם',
     features: [
-      '5 בדיקות AI',
+      '5 בדיקות AI לניסיון — אחר כך אישור ידני של ההורה',
+      'קובץ PDF אחד של דף עבודה (עד 3 עמודים)',
       'עד תמונת ייחוס אחת להורה למשימה',
       'עד 3 תמונות הוכחה לילד למשימה',
       'ניהול משימות ותגמולים בסיסי',
@@ -137,6 +148,8 @@ export const PLANS: PlanCard[] = [
     price: `${PREMIUM_BILLING_OPTIONS.month.priceLabel} / ${PREMIUM_BILLING_OPTIONS.year.priceLabel}`,
     priceNote: `לחודש או לשנה — ${PREMIUM_ANNUAL_SAVINGS_COPY}`,
     features: [
+      'משימות חוזרות 🔁 — מתפרסמות לבד כל יום, שבוע או חודש',
+      'זמן יעד, תזכורות לילדים וקנס איחור אוטומטי ⏰',
       'Unlimited Claude AI Assistant 🤖 — ניתוח כל תמונת הוכחה מול תמונת הייחוס, עם סיכום מפורט, אחוזי הצלחה וציון מומלץ',
       'אישור משימה בקליק אחד — ההורה שומר על שליטה מלאה בלי לבדוק פיזית',
       'דפי עבודה ומבחנים בקבצי PDF 📄 — ה-AI קורא ובודק כל עמוד, עד 30 עמודים למשימה',

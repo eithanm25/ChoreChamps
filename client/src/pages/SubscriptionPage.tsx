@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { SubscriptionTier } from '../types/family';
+import type { FamilyPlan, SubscriptionTier } from '../types/family';
+import { UPGRADE_BENEFITS, trialDaysLeft, type UpgradeFeature } from '../utils/upgrade';
+import { trackClientEvent } from '../services/events';
 import { openCheckout, priceIdForBilling } from '../services/paddle';
 import { useNotify } from '../hooks/useNotify';
 import PricingComparisonMatrix from '../components/PricingComparisonMatrix';
@@ -19,6 +21,11 @@ interface SubscriptionPageProps {
   familyId: string | null;
   /** Pre-fills the Paddle checkout's customer email, when known. */
   email?: string;
+  /** What brought the parent here — its benefit is shown at the top (the shared upgrade screen). */
+  feature?: UpgradeFeature;
+  /** Effective plan ('trial' while a trial runs) and when the trial ends. */
+  plan?: FamilyPlan;
+  trialEndsAt?: string | null;
 }
 
 /**
@@ -31,8 +38,26 @@ interface SubscriptionPageProps {
  * see client/.env.example) it shows a friendly Hebrew message instead of a
  * broken checkout.
  */
-export default function SubscriptionPage({ currentTier, onClose, familyId, email }: SubscriptionPageProps): React.ReactNode {
+export default function SubscriptionPage({
+  currentTier,
+  onClose,
+  familyId,
+  email,
+  feature = 'general',
+  plan,
+  trialEndsAt,
+}: SubscriptionPageProps): React.ReactNode {
   const [billingInterval, setBillingInterval] = useState<BillingInterval>('month');
+  const benefit = UPGRADE_BENEFITS[feature];
+  const daysLeft = plan === 'trial' ? trialDaysLeft(trialEndsAt) : null;
+
+  // One "shown" event per opening (StrictMode runs effects twice in dev).
+  const shownRef = useRef(false);
+  useEffect(() => {
+    if (shownRef.current || currentTier === 'premium') return;
+    shownRef.current = true;
+    trackClientEvent('upgrade_screen_shown', { feature, ...(daysLeft !== null ? { trial_days_left: daysLeft } : {}) });
+  }, [feature, currentTier, daysLeft]);
   const [purchasing, setPurchasing] = useState(false);
   const { notifyError } = useNotify();
 
@@ -54,8 +79,10 @@ export default function SubscriptionPage({ currentTier, onClose, familyId, email
     }
 
     setPurchasing(true);
+    trackClientEvent('upgrade_screen_clicked', { feature, interval: billingInterval });
     try {
       await openCheckout({ priceId, familyId, email });
+      trackClientEvent('checkout_opened', { feature, interval: billingInterval });
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'שגיאה בפתיחת מסך התשלום');
     } finally {
@@ -83,6 +110,23 @@ export default function SubscriptionPage({ currentTier, onClose, familyId, email
           </button>
         </div>
 
+        {!isPremiumActive && (
+          <div className="rounded-3xl p-5 border bg-gradient-to-l from-amber-500/10 via-indigo-500/10 to-violet-500/10 border-amber-400/30 flex items-start gap-4">
+            <span className="text-4xl shrink-0" aria-hidden>{benefit.icon}</span>
+            <div className="flex flex-col gap-1">
+              <h2 className="text-white font-black text-lg">
+                {feature === 'general' || feature === 'trial_ending' ? benefit.title : `${benefit.title} — במנוי צ׳אמפ`}
+              </h2>
+              <p className="text-slate-300 text-sm leading-relaxed">{benefit.benefit}</p>
+              {daysLeft !== null && (
+                <p className="text-amber-300 text-xs font-bold mt-1">
+                  ⏳ {daysLeft === 1 ? 'נשאר יום אחד' : `נשארו ${daysLeft} ימים`} לתקופת הניסיון שלכם
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
           {/* מסלול חינמי — סטטי, בלי כפתור רכישה */}
           {freePlan && (
@@ -104,7 +148,7 @@ export default function SubscriptionPage({ currentTier, onClose, familyId, email
                 ))}
               </ul>
 
-              {currentTier === 'free' ? (
+              {currentTier === 'free' && plan !== 'trial' ? (
                 <span className="w-full py-2.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-black text-center">
                   ✨ המסלול הפעיל שלכם כרגע
                 </span>

@@ -3,6 +3,7 @@ import axios from 'axios';
 import api from '../services/api';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { FREQUENCY_LABELS, type TaskFrequency } from '../types/task';
+import { openUpgrade } from '../utils/upgrade';
 
 interface RecurringTemplate {
   id: string;
@@ -36,6 +37,8 @@ function formatDuration(totalMinutes: number): string {
 export default function RecurringTasksPanel(): React.ReactNode {
   const [templates, setTemplates] = useState<RecurringTemplate[]>([]);
   const [loading, setLoading] = useState(true);
+  // במסלול החינמי הסדרות מושהות (לא נמחקות) — חוזרות לפעול מיד עם שדרוג
+  const [paused, setPaused] = useState(false);
   const { requestConfirm, confirmDialog } = useConfirmDialog();
 
   useEffect(() => {
@@ -45,6 +48,7 @@ export default function RecurringTasksPanel(): React.ReactNode {
         const res = await api.get('/api/tasks/recurring-templates');
         if (!cancelled) {
           setTemplates(res.data.templates || []);
+          setPaused(res.data.paused === true);
         }
       } catch {
         // Best-effort — an empty panel just reads as "no recurring chores yet".
@@ -84,8 +88,22 @@ export default function RecurringTasksPanel(): React.ReactNode {
     <div className="bg-slate-800/40 border border-slate-700/50 p-5 rounded-2xl shadow-xl w-full flex flex-col gap-3" dir="rtl">
       {confirmDialog}
       <h2 className="text-sm font-bold text-slate-300 flex items-center gap-2">
-        <span>🔁</span> משימות מחזוריות פעילות ({templates.length})
+        <span>🔁</span> משימות מחזוריות {paused ? 'מושהות' : 'פעילות'} ({templates.length})
       </h2>
+      {paused && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/5 px-4 py-3">
+          <p className="flex-1 text-[12px] text-slate-300 leading-relaxed">
+            ⏸️ המשימות המחזוריות מושהות במסלול החינמי — שום דבר לא נמחק. עם מנוי צ׳אמפ הן חוזרות להתפרסם אוטומטית מיד.
+          </p>
+          <button
+            type="button"
+            onClick={() => openUpgrade('recurring')}
+            className="shrink-0 px-4 py-2 rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 text-white text-xs font-black shadow-lg hover:from-indigo-600 hover:to-violet-600 transition-all"
+          >
+            ▶️ חידוש עם צ׳אמפ
+          </button>
+        </div>
+      )}
       <div className="flex flex-col gap-2">
         {templates.map((template) => (
           <div

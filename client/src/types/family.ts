@@ -1,3 +1,5 @@
+import { MAX_PDF_PAGES } from '../utils/pdfPageCount';
+
 /**
  * A single paid PREMIUM tier, billed monthly or annually (see
  * data/subscriptionPlans.ts) — there used to be a second, pricier ACADEMY
@@ -36,13 +38,21 @@ export interface FamilyEntitlements {
 }
 
 /** Upload limits for the family — the server's entitlements when present, else the tier tables. */
-export function uploadLimitsFor(info: FamilyInfo | null): { maxReference: number; maxExecution: number; pdf: boolean } {
+export function uploadLimitsFor(info: FamilyInfo | null): {
+  maxReference: number;
+  maxExecution: number;
+  pdf: boolean;
+  /** Page/file limits for checkPdfPageLimits — the Free plan's single short PDF; empty = the normal limits. */
+  pdfLimits: { maxPages?: number; maxFiles?: number };
+} {
   const tier = info?.tier ?? 'free';
   const e = info?.entitlements;
+  const freePdf = !!e && e.pdfUploads && e.pdfMaxPages < MAX_PDF_PAGES;
   return {
     maxReference: e?.maxReferenceFiles ?? MAX_REFERENCE_PHOTOS_BY_TIER[tier],
     maxExecution: e?.maxExecutionFiles ?? MAX_EXECUTION_PHOTOS_BY_TIER[tier],
     pdf: e?.pdfUploads ?? tierAllowsPdfUploads(tier),
+    pdfLimits: freePdf ? { maxPages: e.pdfMaxPages, maxFiles: 1 } : {},
   };
 }
 
