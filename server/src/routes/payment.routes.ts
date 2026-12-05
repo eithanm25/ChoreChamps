@@ -5,6 +5,9 @@ import { Family, SubscriptionTier } from '../entities/Family';
 import { getPaddleClient, getWebhookSecret, tierForPriceId } from '../services/paddle';
 import { AuthenticatedRequest, requireAuth, requireParent } from '../middleware/auth';
 
+import { trackEvent } from '../services/analytics';
+import { currentPlan } from '../services/plans';
+
 const router = Router();
 
 /**
@@ -67,12 +70,13 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req: R
           event.data.items[0]?.price?.id,
           event.data.customerId,
           event.data.id,
+          event.data.items[0]?.price?.billingCycle?.interval ?? null,
         );
         break;
       }
       case EventName.SubscriptionCanceled:
       case EventName.SubscriptionPaused: {
-        await revokeTier(event.data.customData);
+        await revokeTier(event.data.customData, event.eventType === EventName.SubscriptionCanceled ? 'canceled' : 'paused');
         break;
       }
       default:
@@ -104,12 +108,14 @@ async function grantTier(
   priceId: string | undefined,
   customerId: string,
   subscriptionId: string,
+  billingInterval: string | null,
 ): Promise<void> {
   const familyId = typeof customData?.familyId === 'string' ? customData.familyId : null;
   if (!familyId) {
     console.warn('[payments/webhook] subscription event had no familyId in custom_data — skipping');
     return;
   }
+  const before = await AppDataSource.getRepository(Family).findOne({ where: { id: familyId } });
 
   const tier = priceId ? tierForPriceId(priceId) : null;
   if (!tier) {
@@ -122,15 +128,24 @@ async function grantTier(
     { tier, paddleCustomerId: customerId, paddleSubscriptionId: subscriptionId },
   );
   console.log(`[payments/webhook] family ${familyId} upgraded to ${tier}`);
+  // Paddle sends several events for one purchase (created + activated): record the upgrade once.
+  if (before && before.tier !== tier) {
+    trackEvent('subscription_started', {
+      familyId,
+      plan: currentPlan(before),
+      props: { billing: billingInterval === 'year' ? 'annual' : billingInterval === 'month' ? 'monthly' : billingInterval },
+    });
+  }
 }
 
 /** Reads familyId out of the subscription's custom_data and reverts that family to FREE. */
-async function revokeTier(customData: Record<string, unknown> | null): Promise<void> {
+async function revokeTier(customData: Record<string, unknown> | null, cause: 'canceled' | 'paused'): Promise<void> {
   const familyId = typeof customData?.familyId === 'string' ? customData.familyId : null;
   if (!familyId) {
     console.warn('[payments/webhook] cancellation event had no familyId in custom_data — skipping');
     return;
   }
+  const before = await AppDataSource.getRepository(Family).findOne({ where: { id: familyId } });
 
   // paddleCustomerId is left untouched — the customer relationship (and their
   // right to reopen the Customer Portal to see past invoices) outlives any
@@ -140,6 +155,9 @@ async function revokeTier(customData: Record<string, unknown> | null): Promise<v
     { tier: SubscriptionTier.FREE, paddleSubscriptionId: null },
   );
   console.log(`[payments/webhook] family ${familyId} reverted to free`);
+  if (before && before.tier !== SubscriptionTier.FREE) {
+    trackEvent('downgraded_to_free', { familyId, plan: 'premium', props: { cause } });
+  }
 }
 
 /**

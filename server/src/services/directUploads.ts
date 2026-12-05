@@ -106,12 +106,14 @@ export function parsePdfKeysField(raw: unknown): string[] {
  * Verifies each pending PDF and copies it to `${finalPrefix}/<uuid>.pdf`.
  * All-or-nothing: if any key is invalid or a copy fails, every copy already
  * made is deleted and a DirectUploadError is thrown. Returns the permanent keys.
+ * `maxPages` is the family's plan limit (MAX_PDF_PAGES, or fewer on Free).
  */
 export async function claimPendingPdfs(
   keys: string[],
   purpose: DirectUploadPurpose,
   familyId: string,
   finalPrefix: string,
+  maxPages: number = MAX_PDF_PAGES,
 ): Promise<string[]> {
   const prefix = pendingPrefix(purpose, familyId);
   const claimed: string[] = [];
@@ -140,9 +142,11 @@ export async function claimPendingPdfs(
         throw new DirectUploadError('לא הצלחנו לקרוא את קובץ ה-PDF — ייתכן שהוא פגום. נסו לשמור אותו מחדש כ-PDF ולצרף שוב');
       }
       totalPages += pages;
-      if (totalPages > MAX_PDF_PAGES) {
+      if (totalPages > maxPages) {
         throw new DirectUploadError(
-          `קבצי ה-PDF כוללים יחד ${totalPages} עמודים או יותר. כדי שבדיקת ה-AI תהיה מהירה ומדויקת, אפשר לצרף עד ${MAX_PDF_PAGES} עמודים בסך הכל`,
+          maxPages < MAX_PDF_PAGES
+            ? `קובץ ה-PDF כולל ${totalPages} עמודים. במסלול החינמי אפשר לצרף PDF של עד ${maxPages} עמודים — במנוי צ׳אמפ עד ${MAX_PDF_PAGES}`
+            : `קבצי ה-PDF כוללים יחד ${totalPages} עמודים או יותר. כדי שבדיקת ה-AI תהיה מהירה ומדויקת, אפשר לצרף עד ${MAX_PDF_PAGES} עמודים בסך הכל`,
         );
       }
 

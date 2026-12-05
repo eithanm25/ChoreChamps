@@ -1,11 +1,9 @@
 import { SubscriptionTier } from '../entities/Family';
 
-/**
- * FREE tier's ONE-TIME lifetime allowance of Claude AI photo reviews per family
- * (see task.routes.ts submit handler). This is not a recurring monthly quota:
- * once a household has used all 5, AI review stays locked until they buy a plan.
- */
-export const FREE_TIER_AI_LIMIT = 5;
+// Plan rules (Free / trial / Premium: AI checks, PDFs, recurring tasks,
+// deadlines) live in services/plans.ts. This file holds only the upload
+// counts per tier — which plans.ts maps the trial onto — and the flat
+// anti-abuse ceilings below.
 
 /** Max child proof photos per task submission, by tier. */
 export const MAX_EXECUTION_PHOTOS_BY_TIER: Record<SubscriptionTier, number> = {
@@ -21,10 +19,6 @@ export const MAX_REFERENCE_PHOTOS_BY_TIER: Record<SubscriptionTier, number> = {
   [SubscriptionTier.PREMIUM]: 10,
 };
 
-/** Only PREMIUM may submit PDF proof (multi-page worksheets/booklets) alongside images. */
-export function tierAllowsPdfUploads(tier: SubscriptionTier): boolean {
-  return tier === SubscriptionTier.PREMIUM;
-}
 
 // The wallet ledger (sibling transfers, parent adjustments) is available on
 // every tier, FREE included — see wallet.routes.ts, which no longer gates on

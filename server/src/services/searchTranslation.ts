@@ -1,3 +1,4 @@
+import { logAiUsage } from './aiCost';
 import Anthropic from '@anthropic-ai/sdk';
 
 /**
@@ -33,7 +34,11 @@ function getClient(): Anthropic | null {
   return client;
 }
 
-export async function toEnglishSearchQuery(query: string): Promise<string> {
+/** `billing` (who searched) is only for the per-family AI cost log — nothing about the family is sent to the model. */
+export async function toEnglishSearchQuery(
+  query: string,
+  billing: { familyId: string | null; plan: string | null } = { familyId: null, plan: null },
+): Promise<string> {
   if (!HEBREW.test(query)) {
     return query;
   }
@@ -63,7 +68,16 @@ export async function toEnglishSearchQuery(query: string): Promise<string> {
       .replace(/\s+/g, ' ')
       .trim();
     // Reject anything that isn't a short Latin-script search phrase.
-    if (!text || text.length > 80 || HEBREW.test(text)) {
+    const usable = !!text && text.length <= 80 && !HEBREW.test(text);
+    logAiUsage({
+      familyId: billing.familyId,
+      purpose: 'search_translation',
+      model: MODEL,
+      plan: billing.plan,
+      usage: response.usage,
+      succeeded: usable,
+    });
+    if (!usable) {
       return query;
     }
 

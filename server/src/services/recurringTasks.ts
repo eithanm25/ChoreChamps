@@ -1,3 +1,4 @@
+import { loadEntitlements } from './plans';
 import { AppDataSource } from '../data-source';
 import { Task, TaskFrequency, TaskStatus } from '../entities/Task';
 import { childHasPendingTask } from './taskGuardrails';
@@ -139,6 +140,14 @@ export async function generateDueRecurringTasks(familyId: string): Promise<void>
     relations: ['assignedTo', 'createdBy', 'family'],
   });
   if (templates.length === 0) {
+    return;
+  }
+
+  // Recurring tasks are a Premium/trial feature. On the Free plan the series
+  // is paused, never deleted: nothing is generated, and lastGeneratedAt stays
+  // as it was — so after an upgrade the next occurrence appears right away.
+  const entitlements = await loadEntitlements(familyId);
+  if (!entitlements?.recurringTasks) {
     return;
   }
 

@@ -11,6 +11,7 @@ import walletRoutes from './routes/wallet.routes';
 import paymentRoutes from './routes/payment.routes';
 import userRoutes from './routes/user.routes';
 import uploadRoutes from './routes/upload.routes';
+import eventsRoutes from './routes/events.routes';
 import storeRoutes from './routes/store.routes';
 import { authLimiter } from './middleware/rateLimit';
 import { checkDeadlineReminders } from './services/deadlineReminders';
@@ -75,6 +76,7 @@ app.use('/api/wallet', walletRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/store', storeRoutes);
+app.use('/api/events', eventsRoutes);
 
 // Unknown route → JSON 404 (not Express's default HTML page).
 app.use((_req, res) => {

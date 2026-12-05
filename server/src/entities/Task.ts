@@ -96,6 +96,16 @@ export class Task {
   @Column({ type: 'boolean', default: true })
   useAiReview!: boolean;
 
+  /**
+   * The parent ticked "בדיקת שיעורי בית": the child hands in a worksheet or
+   * homework to be checked. Requires a reference worksheet (photo or PDF) at
+   * creation, and tells the AI review to use learning mode (it falls back to
+   * chore mode if the submission clearly isn't schoolwork). False = the AI
+   * picks the mode itself, as before this flag existed.
+   */
+  @Column({ type: 'boolean', default: false })
+  isHomework!: boolean;
+
   @Column({ type: 'enum', enum: TaskStatus, default: TaskStatus.OPEN })
   status!: TaskStatus;
 

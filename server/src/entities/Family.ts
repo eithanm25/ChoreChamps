@@ -39,14 +39,39 @@ export class Family {
   tier!: SubscriptionTier;
 
   /**
-   * Total Claude AI photo-review requests ever used by this household. This is a
-   * ONE-TIME lifetime counter, not a monthly quota: it only ever grows. Enforced
-   * as a hard cap on FREE tier (FREE_TIER_AI_LIMIT in subscriptionLimits.ts) —
-   * once reached, AI review stays locked until the family buys a plan. Tracked
-   * for every tier for visibility.
+   * Total AI reviews ever completed for this household, on any plan — for
+   * visibility only. The allowances themselves are counted in freeAiUsed and
+   * trialAiUsed (see services/plans.ts).
    */
   @Column({ type: 'int', default: 0 })
   aiUsageCount!: number;
+
+  /**
+   * AI checks used while on the FREE plan (FREE_AI_CHECKS lifetime, see
+   * services/plans.ts). Separate from the trial's allowance, so a family
+   * still has its free checks after the trial.
+   */
+  @Column({ type: 'int', default: 0 })
+  freeAiUsed!: number;
+
+  /** AI checks used during the trial (TRIAL_AI_CHECKS for the whole trial). */
+  @Column({ type: 'int', default: 0 })
+  trialAiUsed!: number;
+
+  /** PDF uploads used while on the FREE plan (FREE_PDF_UPLOADS lifetime). */
+  @Column({ type: 'int', default: 0 })
+  freePdfUsed!: number;
+
+  /** Free trial window (services/trials.ts). Null = never had a trial. Premium features apply while now < trialEndsAt. */
+  @Column({ type: 'timestamp', nullable: true })
+  trialStartedAt!: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  trialEndsAt!: Date | null;
+
+  /** How the trial was granted: 'signup' | 'launch' | 'referral'. */
+  @Column({ type: 'varchar', length: 16, nullable: true })
+  trialSource!: string | null;
 
   /** Unique code for inviting additional co-parents. */
   @Column({ type: 'varchar', length: 32, unique: true, nullable: true })

@@ -16,6 +16,34 @@ export interface FamilyInfo {
   aiUsageCount: number;
   /** null means unlimited (PREMIUM) — only FREE carries a real cap here. */
   aiUsagesRemaining: number | null;
+  /** Effective plan: 'trial' while a trial runs (counts as Premium for limits). */
+  plan?: FamilyPlan;
+  trialEndsAt?: string | null;
+  entitlements?: FamilyEntitlements;
+}
+
+export type FamilyPlan = 'free' | 'trial' | 'premium';
+
+/** Mirrors server/src/services/plans.ts's Entitlements (what the family may use right now). */
+export interface FamilyEntitlements {
+  recurringTasks: boolean;
+  deadlines: boolean;
+  latePenalties: boolean;
+  pdfUploads: boolean;
+  pdfMaxPages: number;
+  maxReferenceFiles: number;
+  maxExecutionFiles: number;
+}
+
+/** Upload limits for the family — the server's entitlements when present, else the tier tables. */
+export function uploadLimitsFor(info: FamilyInfo | null): { maxReference: number; maxExecution: number; pdf: boolean } {
+  const tier = info?.tier ?? 'free';
+  const e = info?.entitlements;
+  return {
+    maxReference: e?.maxReferenceFiles ?? MAX_REFERENCE_PHOTOS_BY_TIER[tier],
+    maxExecution: e?.maxExecutionFiles ?? MAX_EXECUTION_PHOTOS_BY_TIER[tier],
+    pdf: e?.pdfUploads ?? tierAllowsPdfUploads(tier),
+  };
 }
 
 /** Mirrors server/src/utils/subscriptionLimits.ts's MAX_EXECUTION_PHOTOS_BY_TIER. */

@@ -18,6 +18,7 @@ import { parseReviewAction, runReview } from '../services/taskReview';
 import {
   reviewChorePhoto,
   isSupportedVisionImage,
+  REVIEW_MODEL,
   type ReviewImage,
 } from '../services/aiVision';
 import { compressPhoto } from '../services/imageProcessing';
@@ -41,13 +42,23 @@ import {
 import { generateDueRecurringTasks, buildOccurrenceFromTemplate } from '../services/recurringTasks';
 import { enforceDueDeadlines } from '../services/taskDeadlines';
 import {
-  FREE_TIER_AI_LIMIT,
   MAX_DAILY_SUBMISSIONS_PER_FAMILY,
   MAX_EXECUTION_PHOTOS_BY_TIER,
   MAX_PENDING_TASKS_PER_FAMILY,
   MAX_REFERENCE_PHOTOS_BY_TIER,
-  tierAllowsPdfUploads,
 } from '../utils/subscriptionLimits';
+import {
+  entitlementsFor,
+  releaseAiCheck,
+  releasePdfUpload,
+  reserveAiCheck,
+  reservePdfUpload,
+  type AiCheckBucket,
+  type Entitlements,
+} from '../services/plans';
+import { trackEvent } from '../services/analytics';
+import { logAiUsage } from '../services/aiCost';
+import type Anthropic from '@anthropic-ai/sdk';
 import multer from 'multer';
 import { MoreThanOrEqual } from 'typeorm';
 import {
@@ -162,9 +173,10 @@ interface SubmissionJob {
   submissionId: string;
   childName: string;
   files: Express.Multer.File[];
-  /** Proof PDFs already claimed into R2 at request time — stored alongside the images, never sent to the AI. */
+  /** Proof PDFs already claimed into R2 at request time — stored alongside the images and reviewed with them. */
   pdfKeys: string[];
-  wantsAiReview: boolean;
+  /** The AI check reserved for this submission (null = no AI review: opted out or no checks left). Released if the review doesn't happen. */
+  aiBucket: AiCheckBucket | null;
   /** What the task's status was before this submission flipped it to COMPLETED — restored if processing fails. */
   previousStatus: TaskStatus;
 }
@@ -182,10 +194,11 @@ interface SubmissionJob {
  * to its previous status so the child can simply submit again.
  */
 function processSubmissionInBackground(job: SubmissionJob): void {
-  const { task, submissionId, childName, files, pdfKeys, wantsAiReview, previousStatus } = job;
+  const { task, submissionId, childName, files, pdfKeys, aiBucket, previousStatus } = job;
 
   runInBackground(`submission ${submissionId}`, async () => {
     let photoKeys: string[] = [];
+    let aiCheckUsed = false;
     try {
       // compressPhoto never throws; the compressed buffers are reused for the
       // AI call, so there is no download round-trip.
@@ -200,7 +213,7 @@ function processSubmissionInBackground(job: SubmissionJob): void {
       }
 
       let aiSummary: AiReview | null = null;
-      if (wantsAiReview) {
+      if (aiBucket) {
         const executionPhotos: ReviewImage[] = [];
         for (const p of processed) {
           if (isSupportedVisionImage(p.contentType)) {
@@ -212,6 +225,7 @@ function processSubmissionInBackground(job: SubmissionJob): void {
 
         if (executionPhotos.length + proof.pdfUrls.length > 0) {
           const reference = await loadReviewMaterial(task.referencePhotoUrls ?? []);
+          let usage: Anthropic.Usage | null = null;
           // reviewChorePhoto never throws — it returns null when the review is unavailable.
           aiSummary = await reviewChorePhoto({
             executionPhotos,
@@ -220,12 +234,38 @@ function processSubmissionInBackground(job: SubmissionJob): void {
             referencePdfUrls: reference.pdfUrls,
             title: task.title,
             description: task.description,
+            isHomework: task.isHomework,
+            onUsage: (u) => {
+              usage = u;
+            },
           });
 
-          // Only a review that actually ran counts against quota — an outage or
-          // missing API key shouldn't cost the family one of their free checks.
+          const plan = aiBucket === 'unlimited' ? 'premium' : aiBucket;
+          // Assigned inside the callback above, which TypeScript can't see.
+          const billedUsage = usage as Anthropic.Usage | null;
+          if (billedUsage) {
+            // Billed whether or not the review was usable (e.g. a truncated answer).
+            logAiUsage({
+              familyId: task.family.id,
+              purpose: 'task_review',
+              model: REVIEW_MODEL,
+              plan,
+              usage: billedUsage,
+              succeeded: aiSummary !== null,
+              taskId: task.id,
+            });
+          }
+
+          // Only a review that actually ran uses up a check — an outage or
+          // missing API key gives the reserved one back (finally block below).
           if (aiSummary !== null) {
+            aiCheckUsed = true;
             await AppDataSource.getRepository(Family).increment({ id: task.family.id }, 'aiUsageCount', 1);
+            trackEvent('ai_check_used', {
+              familyId: task.family.id,
+              plan,
+              props: { bucket: aiBucket, homework: task.isHomework, pdf: proof.pdfUrls.length > 0 },
+            });
           }
         }
       }
@@ -254,6 +294,12 @@ function processSubmissionInBackground(job: SubmissionJob): void {
           .execute();
       });
       broadcastFamilyUpdate(task.family.id);
+    } finally {
+      if (aiBucket && !aiCheckUsed) {
+        await releaseAiCheck(task.family.id, aiBucket).catch((err: unknown) => {
+          console.error(`[tasks/submit] failed to give back the AI check for submission ${submissionId}:`, err);
+        });
+      }
     }
   });
 }
@@ -296,10 +342,23 @@ function buildReferenceUpload(tier: SubscriptionTier): ReturnType<typeof multer>
   });
 }
 
+/** 403 for a plan limit, with `upgrade` naming the feature — the client opens the upgrade screen for it. */
+function rejectForPlan(
+  res: Response,
+  feature: 'recurring' | 'deadlines' | 'pdf',
+  error: string,
+  ctx: { familyId: string; userId?: string; plan: string },
+): void {
+  trackEvent('upgrade_gate_hit', { familyId: ctx.familyId, userId: ctx.userId, plan: ctx.plan, props: { feature } });
+  res.status(403).json({ error, upgrade: feature });
+}
+
 /**
  * Validates and claims the `pdfKeys` field alongside `imageCount` multipart
- * images: the family's tier must allow PDFs and the combined count must fit
- * `maxFiles`. Returns the permanent keys, or sends a 400/403 and returns null.
+ * images: the family's plan must allow PDFs (on Free: its one lifetime PDF,
+ * a single file of up to FREE_PDF_MAX_PAGES pages) and the combined count
+ * must fit `maxFiles`. Returns the permanent keys, or sends a 400/403 and
+ * returns null.
  */
 async function claimPdfKeysOrReject(
   res: Response,
@@ -307,27 +366,43 @@ async function claimPdfKeysOrReject(
   opts: {
     purpose: DirectUploadPurpose;
     familyId: string;
-    tier: SubscriptionTier;
+    userId: string;
+    entitlements: Entitlements;
     imageCount: number;
     maxFiles: number;
     finalPrefix: string;
   },
 ): Promise<string[] | null> {
+  const { entitlements } = opts;
+  let reserved = false;
   try {
     const pendingKeys = parsePdfKeysField(rawPdfKeys);
     if (pendingKeys.length === 0) {
       return [];
     }
-    if (!tierAllowsPdfUploads(opts.tier)) {
-      res.status(403).json({ error: 'העלאת קבצי PDF זמינה במנוי צ׳אמפ בלבד' });
+    const planCtx = { familyId: opts.familyId, userId: opts.userId, plan: entitlements.plan };
+    if (!entitlements.pdfUploads) {
+      rejectForPlan(res, 'pdf', 'העלאת קבצי PDF זמינה במנוי צ׳אמפ — במסלול החינמי אפשר לצרף תמונות', planCtx);
+      return null;
+    }
+    if (entitlements.plan === 'free' && pendingKeys.length > 1) {
+      rejectForPlan(res, 'pdf', 'במסלול החינמי אפשר לצרף קובץ PDF אחד בלבד', planCtx);
       return null;
     }
     if (pendingKeys.length + opts.imageCount > opts.maxFiles) {
       res.status(400).json({ error: `אפשר לצרף עד ${opts.maxFiles} קבצים` });
       return null;
     }
-    return await claimPendingPdfs(pendingKeys, opts.purpose, opts.familyId, opts.finalPrefix);
+    if (!(await reservePdfUpload(opts.familyId, entitlements.plan))) {
+      rejectForPlan(res, 'pdf', 'כבר השתמשתם בקובץ ה-PDF של המסלול החינמי. במנוי צ׳אמפ אפשר לצרף קבצי PDF בכל משימה', planCtx);
+      return null;
+    }
+    reserved = true;
+    return await claimPendingPdfs(pendingKeys, opts.purpose, opts.familyId, opts.finalPrefix, entitlements.pdfMaxPages);
   } catch (err) {
+    if (reserved) {
+      await releasePdfUpload(opts.familyId, entitlements.plan);
+    }
     if (err instanceof DirectUploadError) {
       res.status(400).json({ error: err.message });
       return null;
@@ -342,6 +417,13 @@ const referenceUploadByTier: Record<SubscriptionTier, ReturnType<typeof multer>>
   [SubscriptionTier.FREE]: buildReferenceUpload(SubscriptionTier.FREE),
   [SubscriptionTier.PREMIUM]: buildReferenceUpload(SubscriptionTier.PREMIUM),
 };
+
+/** Upload limits follow the plan: trial families get Premium's (see services/plans.ts). */
+function uploadTierFor(req: AuthenticatedRequest): SubscriptionTier {
+  const family = req.user?.family;
+  if (!family) return SubscriptionTier.FREE;
+  return entitlementsFor(family).plan === 'free' ? SubscriptionTier.FREE : SubscriptionTier.PREMIUM;
+}
 
 function multerErrorMessage(err: unknown): string {
   return err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
@@ -361,7 +443,7 @@ function multerErrorMessage(err: unknown): string {
  * runs, so no extra DB round-trip is needed here.
  */
 function handlePhotoUpload(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const tier = req.user?.family?.tier ?? SubscriptionTier.FREE;
+  const tier = uploadTierFor(req);
   const maxFiles = MAX_EXECUTION_PHOTOS_BY_TIER[tier];
   executionUploadByTier[tier].array('photos', maxFiles)(req, res, (err: unknown) => {
     if (err) {
@@ -383,7 +465,7 @@ function parseAiReviewFlag(value: unknown): boolean {
  * is fine — req.files simply stays empty. Max count is tier-gated.
  */
 function handleReferencePhotoUpload(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const tier = req.user?.family?.tier ?? SubscriptionTier.FREE;
+  const tier = uploadTierFor(req);
   const maxFiles = MAX_REFERENCE_PHOTOS_BY_TIER[tier];
   referenceUploadByTier[tier].array('referencePhoto', maxFiles)(req, res, (err: unknown) => {
     if (err) {
@@ -423,6 +505,7 @@ router.post(
       latePenaltyAmount,
       deadlineDurationMinutes,
       pdfKeys,
+      isHomework,
     } = req.body as {
       title?: string;
       description?: string;
@@ -443,6 +526,8 @@ router.post(
       deadlineDurationMinutes?: unknown;
       /** JSON array of pending R2 keys for reference PDFs the browser already uploaded directly (see services/directUploads.ts). */
       pdfKeys?: unknown;
+      /** "בדיקת שיעורי בית" checkbox — same boolean-or-string-boolean shape as isRecurring. Requires a reference worksheet. */
+      isHomework?: unknown;
     };
 
     if (!title || typeof title !== 'string') {
@@ -532,6 +617,36 @@ router.post(
       return;
     }
 
+    // Plan gates: recurring tasks and deadlines are Premium (and trial) features.
+    const entitlements = entitlementsFor(parent.family);
+    const planCtx = { familyId: parent.family.id, userId: parent.id, plan: entitlements.plan };
+    const wantsDeadline = parsedDueAt !== null || parsedDeadlineDurationMinutes !== null;
+    if (wantsRecurring && !entitlements.recurringTasks) {
+      rejectForPlan(res, 'recurring', 'משימות חוזרות זמינות במנוי צ׳אמפ — המשימה תתפרסם אוטומטית כל יום, שבוע או חודש, בלי שתצטרכו לזכור', planCtx);
+      return;
+    }
+    if (wantsDeadline && !entitlements.deadlines) {
+      rejectForPlan(res, 'deadlines', 'זמן יעד וקנס איחור זמינים במנוי צ׳אמפ — הילדים יקבלו תזכורת, והקנס יופעל אוטומטית אם לא יספיקו', planCtx);
+      return;
+    }
+
+    // Homework needs the worksheet to check against — this also keeps the box
+    // from being ticked on ordinary chores.
+    const wantsHomework = isHomework === true || isHomework === 'true';
+    if (wantsHomework) {
+      let pendingPdfCount = 0;
+      try {
+        pendingPdfCount = parsePdfKeysField(pdfKeys).length;
+      } catch {
+        pendingPdfCount = 0;
+      }
+      const referenceImageCount = ((req.files as Express.Multer.File[] | undefined) ?? []).length;
+      if (referenceImageCount + pendingPdfCount === 0) {
+        res.status(400).json({ error: 'בבדיקת שיעורי בית צריך לצרף את דף העבודה (תמונה או PDF) — כך ה-AI יודע מה לבדוק' });
+        return;
+      }
+    }
+
     const taskRepo = AppDataSource.getRepository(Task);
     const userRepo = AppDataSource.getRepository(User);
 
@@ -584,13 +699,13 @@ router.post(
     // attachReferencePhotosInBackground) — the task row is created with only
     // its PDFs (already in R2, claimed here) and patched once images land.
     const referencePhotoFiles = (req.files as Express.Multer.File[] | undefined) ?? [];
-    const familyTier = parent.family.tier ?? SubscriptionTier.FREE;
     const referencePdfKeys = await claimPdfKeysOrReject(res, pdfKeys, {
       purpose: 'reference',
       familyId: parent.family.id,
-      tier: familyTier,
+      userId: parent.id,
+      entitlements,
       imageCount: referencePhotoFiles.length,
-      maxFiles: MAX_REFERENCE_PHOTOS_BY_TIER[familyTier],
+      maxFiles: entitlements.maxReferenceFiles,
       // A recurring template's files must outlive the 30-day lifecycle rule
       // on references/ — see services/referenceFiles.ts.
       finalPrefix: wantsRecurring ? recurringTemplatePrefix(parent.family.id) : taskReferencePrefix(parent.family.id),
@@ -610,6 +725,7 @@ router.post(
       assignedTo: assignedChild,
       referencePhotoUrls: referencePdfKeys.length > 0 ? referencePdfKeys : null,
       useAiReview: parseAiReviewFlag(useAiReview),
+      isHomework: wantsHomework,
     };
 
     // resultTask is what the parent/child actually see and get notified
@@ -662,6 +778,17 @@ router.post(
       notifyTaskOpenForClaim(parent.family.id, resultTask.title, resultTask.dueAt);
     }
     broadcastFamilyUpdate(parent.family.id);
+    trackEvent('task_created', {
+      ...planCtx,
+      props: {
+        recurring: wantsRecurring,
+        deadline: wantsDeadline,
+        penalty: parsedLatePenalty !== null && Number(parsedLatePenalty) > 0,
+        homework: wantsHomework,
+        aiReview: sharedFields.useAiReview,
+        pdf: referencePdfKeys.length > 0,
+      },
+    });
 
     res.status(201).json({ task: toTaskDto(resultTask) });
 
@@ -748,8 +875,13 @@ router.get('/recurring-templates', requireAuth, requireParent, async (req: Authe
     order: { createdAt: 'DESC' },
   });
 
+  // On the Free plan recurring series are paused (not deleted) — the client
+  // shows "Resume with Premium" on them.
+  const paused = !entitlementsFor(user.family).recurringTasks;
   res.json({
+    paused,
     templates: templates.map((t) => ({
+      paused,
       id: t.id,
       title: t.title,
       frequency: t.frequency,
@@ -1066,29 +1198,14 @@ router.post(
         return;
       }
 
-      // AI-review quota gate runs before any upload, so a blocked free-tier
-      // submission leaves nothing to clean up. The parent may also opt a task
-      // out of AI review at creation (useAiReview = false), in which case the
-      // submission still goes through, just ungraded.
-      const wantsAiReview = task.useAiReview;
-      if (
-        wantsAiReview &&
-        task.family.tier === SubscriptionTier.FREE &&
-        task.family.aiUsageCount >= FREE_TIER_AI_LIMIT
-      ) {
-        res.status(403).json({
-          error: 'ניצלתם את כל בדיקות ה-AI החינמיות שלכם! 🤖 שדרגו למנוי צ׳אמפ כדי לפתוח בדיקות נוספות',
-        });
-        return;
-      }
-
-      const familyTier = task.family.tier ?? SubscriptionTier.FREE;
+      const entitlements = entitlementsFor(task.family);
       const proofPdfKeys = await claimPdfKeysOrReject(res, pdfKeys, {
         purpose: 'submission',
         familyId: task.family.id,
-        tier: familyTier,
+        userId: child.id,
+        entitlements,
         imageCount: files.length,
-        maxFiles: MAX_EXECUTION_PHOTOS_BY_TIER[familyTier],
+        maxFiles: entitlements.maxExecutionFiles,
         finalPrefix: `submissions/${task.id}`,
       });
       if (!proofPdfKeys) {
@@ -1131,8 +1248,30 @@ router.post(
 
       if (!submission) {
         await deleteObjects(proofPdfKeys);
+        if (proofPdfKeys.length > 0) {
+          await releasePdfUpload(task.family.id, entitlements.plan);
+        }
         res.status(409).json({ error: 'המשימה כבר נשלחה להורים' });
         return;
+      }
+
+      // AI review: one check is taken from the family's allowance now, before
+      // the paid call, and given back if the review doesn't happen. With no
+      // checks left the submission still goes through — the parent reviews it
+      // themselves (the core loop never stops for the AI quota). The parent
+      // may also have opted the task out of AI review at creation.
+      let aiBucket: AiCheckBucket | null = null;
+      if (task.useAiReview) {
+        aiBucket = await reserveAiCheck(task.family.id);
+        if (!aiBucket) {
+          trackEvent('ai_check_skipped_no_quota', { familyId: task.family.id, userId: child.id, plan: entitlements.plan });
+          trackEvent('upgrade_gate_hit', {
+            familyId: task.family.id,
+            userId: child.id,
+            plan: entitlements.plan,
+            props: { feature: 'ai_quota' },
+          });
+        }
       }
 
       broadcastFamilyUpdate(task.family.id);
@@ -1159,7 +1298,7 @@ router.post(
         childName: child.name,
         files,
         pdfKeys: proofPdfKeys,
-        wantsAiReview,
+        aiBucket,
         previousStatus,
       });
     } catch (err) {

@@ -10,6 +10,7 @@ import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { PG_UNIQUE_VIOLATION } from '../services/familyCode';
 import { signupLimiter } from '../middleware/rateLimit';
 import { AVAILABLE_AVATARS } from '../utils/avatars';
+import { recordTrialMembership } from '../services/trials';
 import { notifyFamilyGrew } from '../services/oneSignal';
 import { broadcastFamilyUpdate } from '../services/realtime';
 
@@ -104,6 +105,8 @@ router.post('/signup', signupLimiter, async (req, res: Response) => {
     // הקוד חד-פעמי: מנטרלים אותו מיד כדי שאף אחד אחר לא יוכל להשתמש בו שוב.
     family.parentInviteCode = null;
     await familyRepo.save(family);
+    // A co-parent of a trial family has had their trial (services/trials.ts).
+    await recordTrialMembership(family, user);
     notifyFamilyGrew(family.id);
     broadcastFamilyUpdate(family.id);
   }
@@ -405,6 +408,7 @@ router.post('/google', async (req, res: Response) => {
       // הקוד חד-פעמי: מנטרלים אותו מיד כדי שאף אחד אחר לא יוכל להשתמש בו שוב.
       family.parentInviteCode = null;
       await familyRepo.save(family);
+      await recordTrialMembership(family, coParent);
       notifyFamilyGrew(family.id);
       broadcastFamilyUpdate(family.id);
 

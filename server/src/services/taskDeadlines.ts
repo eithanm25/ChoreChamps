@@ -7,6 +7,7 @@ import { toCents, fromCents } from '../utils/money';
 import { deleteObjects } from './storage';
 import { referenceKeysSafeToDelete } from './referenceFiles';
 import { broadcastFamilyUpdate } from './realtime';
+import { loadEntitlements } from './plans';
 
 /**
  * Lazy-evaluation enforcement for task deadlines — same philosophy as
@@ -52,6 +53,9 @@ export async function enforceDueDeadlines(familyId: string): Promise<void> {
   }
 
   let anyProcessed = false;
+  // Automatic penalties are a Premium/trial feature. After a downgrade, a task
+  // that already had a deadline keeps it (it still expires), but no coins are taken.
+  const penaltiesOn = (await loadEntitlements(familyId))?.latePenalties ?? false;
 
   for (const task of candidates) {
     // Claim first (mark dueAt null so a concurrent request can't double-process
@@ -73,7 +77,7 @@ export async function enforceDueDeadlines(familyId: string): Promise<void> {
 
     anyProcessed = true;
 
-    const penaltyCents = task.latePenaltyAmount ? toCents(task.latePenaltyAmount) : 0;
+    const penaltyCents = penaltiesOn && task.latePenaltyAmount ? toCents(task.latePenaltyAmount) : 0;
     if (penaltyCents > 0) {
       if (task.status === TaskStatus.PENDING && task.assignedTo) {
         await applyDeadlinePenalty(familyId, [task.assignedTo.id], penaltyCents, task.title);

@@ -49,6 +49,8 @@ export interface TaskDto {
    */
   isRecurring: boolean;
   isRecurringOccurrence: boolean;
+  /** The parent ticked "בדיקת שיעורי בית". */
+  isHomework: boolean;
   frequency: Task['frequency'];
   /** Deadline metadata — see enforceDueDeadlines. latePenaltyAmount is only meaningful alongside a non-null dueAt. */
   dueAt: Date | null;
@@ -86,6 +88,7 @@ export function toTaskDto(task: Task): TaskDto {
     createdBy: toPublicMember(task.createdBy),
     isRecurring: task.isRecurring,
     isRecurringOccurrence: task.isRecurringOccurrence,
+    isHomework: task.isHomework,
     frequency: task.frequency,
     dueAt: task.dueAt,
     latePenaltyAmount: task.latePenaltyAmount,

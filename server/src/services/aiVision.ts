@@ -22,7 +22,7 @@ import { AiReview } from '../entities/Submission';
  * (scripts/compareVisionModels.ts) it matched Sonnet on chores and was no
  * worse on a handwritten worksheet, at roughly 1/15 of the cost per review.
  */
-const MODEL = 'claude-haiku-5-5';
+export const REVIEW_MODEL = 'claude-haiku-5-5';
 
 /**
  * Generous enough for adaptive thinking plus the JSON payload — max_tokens caps
@@ -151,6 +151,13 @@ export interface ReviewChorePhotoParams {
   referencePhotos?: ReviewImage[];
   title: string;
   description: string;
+  /**
+   * The parent marked the task as homework ("בדיקת שיעורי בית"): use learning
+   * mode — unless the submission clearly isn't schoolwork, in which case the
+   * model falls back to the chore mode that fits. False/omitted: the model
+   * picks the mode itself.
+   */
+  isHomework?: boolean;
   /** Overrides the default model (MODEL above) — used by scripts/compareVisionModels.ts to A/B a cheaper model against real submissions without duplicating this prompt/schema/image-building logic anywhere. Production callers never pass this. */
   model?: string;
   /** Receives the API's token usage for the call (scripts/compareVisionModels.ts uses it to report real per-review cost). */
@@ -192,6 +199,7 @@ export async function reviewChorePhoto({
   referencePdfUrls,
   title,
   description,
+  isHomework,
   model,
   onUsage,
   effort,
@@ -237,12 +245,17 @@ export async function reviewChorePhoto({
       text: [
         `Chore title: ${title}`,
         `Chore description: ${description}`,
+        ...(isHomework
+          ? [
+              'The parent marked this task as HOMEWORK to be checked (a worksheet, homework or piece of writing): use LEARNING MODE. Only if the execution material clearly is not schoolwork at all (e.g. a photo of a room or dishes), ignore this and use the chore mode that fits instead.',
+            ]
+          : []),
         'Review the attached photo(s) for this task, following the mode rules in your system instructions, and return the JSON object.',
       ].join('\n'),
     });
 
     const messages: Anthropic.MessageParam[] = [{ role: 'user', content }];
-    const reviewModel = model ?? MODEL;
+    const reviewModel = model ?? REVIEW_MODEL;
 
     // Streamed because a detailed per-question breakdown of a long worksheet
     // can produce a large response; the SDK refuses non-streaming requests

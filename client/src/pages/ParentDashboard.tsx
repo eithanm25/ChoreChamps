@@ -15,7 +15,7 @@ import { usePolling, FALLBACK_POLL_INTERVAL_MS } from '../hooks/usePolling';
 import { useFamilyRealtime } from '../hooks/useFamilyRealtime';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import type { FamilyInfo } from '../types/family';
-import { MAX_REFERENCE_PHOTOS_BY_TIER, tierAllowsPdfUploads } from '../types/family';
+import { uploadLimitsFor } from '../types/family';
 import type { TaskFrequency } from '../types/task';
 import { splitBalance } from '../utils/balance';
 import LocalMediaThumbnail from '../components/LocalMediaThumbnail';
@@ -79,16 +79,15 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   const [taskForm, setTaskForm] = useState({
     title: '', description: '', basePrice: '', maxBonusPrice: '', assignedToId: '', useAiReview: true,
     isRecurring: false, frequency: 'daily' as TaskFrequency,
-    hasDeadline: false, deadlineHours: '', deadlineMinutes: '', latePenaltyAmount: '',
+    hasDeadline: false, deadlineHours: '', deadlineMinutes: '', latePenaltyAmount: '', isHomework: false,
   });
   const [taskLoading, setTaskLoading] = useState(false);
   // מסלול המנוי ומכסת בדיקות ה-AI — נטענים מ-/api/family/me ומשפיעים על טופס פרסום המשימה למטה
   const [familyInfo, setFamilyInfo] = useState<FamilyInfo | null>(null);
   const familyTier = familyInfo?.tier ?? 'free';
-  const maxReferencePhotos = MAX_REFERENCE_PHOTOS_BY_TIER[familyTier];
-  const allowReferencePdf = tierAllowsPdfUploads(familyTier);
+  const { maxReference: maxReferencePhotos, pdf: allowReferencePdf } = uploadLimitsFor(familyInfo);
   // תמונות/קבצי ייחוס אופציונליים (דף עבודה ריק למבחן, או תקן ניקיון לדוגמה)
-  // שההורה מצרף בעת יצירת המשימה — כמות מותרת תלוית-מסלול (ראו MAX_REFERENCE_PHOTOS_BY_TIER)
+  // שההורה מצרף בעת יצירת המשימה — כמות מותרת תלוית-מסלול (ראו uploadLimitsFor)
   const [referencePhotos, setReferencePhotos] = useState<File[]>([]);
   const [referenceCameraOpen, setReferenceCameraOpen] = useState(false);
   const [referencePhotoPreviews, setReferencePhotoPreviews] = useState<string[]>([]);
@@ -302,6 +301,12 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
     const { title, description, basePrice, maxBonusPrice } = taskForm;
     if (!title.trim() || !basePrice || !maxBonusPrice) return;
 
+    const wantsHomework = taskForm.useAiReview && taskForm.isHomework;
+    if (wantsHomework && referencePhotos.length === 0) {
+      notifyError('בבדיקת שיעורי בית צריך לצרף צילום או PDF של דף העבודה');
+      return;
+    }
+
     // טיימר יעד: למשימה רגילה מחשבים כאן זמן אבסולוטי (לא בשרת, כדי שלקוח
     // ושרת לעולם לא יפרשו "עכשיו" אחרת). למשימה מחזורית שולחים את משך הזמן
     // הגולמי בלבד — לתבנית אין "רגע יעד" משלה, כל מופע מחשב את שלו מחדש
@@ -343,6 +348,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
         formData.append('pdfKeys', JSON.stringify(pdfKeys));
       }
       formData.append('useAiReview', String(taskForm.useAiReview));
+      formData.append('isHomework', String(wantsHomework));
       formData.append('isRecurring', String(taskForm.isRecurring));
       if (taskForm.isRecurring) {
         formData.append('frequency', taskForm.frequency);
@@ -367,7 +373,7 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
       setTaskForm({
         title: '', description: '', basePrice: '', maxBonusPrice: '', assignedToId: '', useAiReview: true,
         isRecurring: false, frequency: 'daily',
-        hasDeadline: false, deadlineHours: '', deadlineMinutes: '', latePenaltyAmount: '',
+        hasDeadline: false, deadlineHours: '', deadlineMinutes: '', latePenaltyAmount: '', isHomework: false,
       });
       clearReferencePhotos();
       setMembers(prevMembers =>
@@ -1000,14 +1006,37 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
                         </span>
                       </label>
 
-                      {familyInfo?.tier === 'free' ? (
+                      {taskForm.useAiReview && (
+                        <div className="pr-6 flex flex-col gap-1">
+                          <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={taskForm.isHomework}
+                              onChange={() => setTaskForm(prev => ({ ...prev, isHomework: !prev.isHomework }))}
+                              disabled={taskLoading}
+                              className="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
+                            />
+                            <span className="text-slate-200 text-sm font-bold">📝 בדיקת שיעורי בית</span>
+                          </label>
+                          <p className="text-[11px] text-slate-400 leading-relaxed pr-6">
+                            סמנו רק כשהילד צריך להגיש דף עבודה או שיעורי בית לבדיקה (למשל חשבון, אנגלית, הבנת הנקרא). אל תסמנו במטלות בית כמו סידור חדר, שטיפת כלים או הוצאת הכלב.
+                          </p>
+                          {taskForm.isHomework && referencePhotos.length === 0 && (
+                            <p className="text-[11px] text-amber-400 leading-relaxed pr-6">
+                              📎 צרפו למעלה צילום או PDF של דף העבודה — ה-AI בודק את התשובות מולו.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {familyInfo && familyInfo.plan !== 'premium' && familyInfo.tier === 'free' ? (
                         typeof familyInfo.aiUsagesRemaining === 'number' && familyInfo.aiUsagesRemaining > 0 ? (
                           <p className="text-[11px] text-slate-400 leading-relaxed pr-6">
-                            נותרו לכם <span className="text-indigo-400 font-bold">{familyInfo.aiUsagesRemaining}</span> בדיקות AI חינמיות 💙 אפשר גם לכבות את הבדיקה למשימות פשוטות ולשמור אותן להמשך.
+                            נותרו לכם <span className="text-indigo-400 font-bold">{familyInfo.aiUsagesRemaining}</span> {familyInfo.plan === 'trial' ? 'בדיקות AI בתקופת הניסיון' : 'בדיקות AI חינמיות'} 💙 אפשר גם לכבות את הבדיקה למשימות פשוטות ולשמור אותן להמשך.
                           </p>
                         ) : (
                           <p className="text-[11px] text-rose-400 leading-relaxed pr-6">
-                            הגעתם למגבלת בדיקות ה-AI החינמיות 🤖 אפשר לכבות את הבדיקה למשימה הזו, או לשדרג למנויי פרימיום לבדיקות ללא הגבלה.
+                            נגמרו בדיקות ה-AI 🤖 משימות שיוגשו יחכו לאישור ידני שלכם. בפרימיום — בדיקות AI ללא הגבלה.
                           </p>
                         )
                       ) : (

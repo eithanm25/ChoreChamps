@@ -4,6 +4,7 @@ import { storeSearchLimiter } from '../middleware/rateLimit';
 import { AliExpressError, isAffiliateStoreEnabled, searchProducts } from '../services/aliexpress';
 import { toEnglishSearchQuery } from '../services/searchTranslation';
 import { getPurchaseLink } from '../services/storeProducts';
+import { currentPlan } from '../services/plans';
 
 /**
  * The real product store, for parents only — children never search the
@@ -41,7 +42,8 @@ router.get(
     const page = Math.min(MAX_PAGE, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
 
     try {
-      const keywords = await toEnglishSearchQuery(query);
+      const family = req.user!.family!;
+      const keywords = await toEnglishSearchQuery(query, { familyId: family.id, plan: currentPlan(family) });
       const result = await searchProducts(keywords, page);
       res.json({ products: result.products, hasMore: result.hasMore && page < MAX_PAGE, page });
     } catch (err) {

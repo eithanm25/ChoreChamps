@@ -9,6 +9,9 @@ import { Submission } from './entities/Submission';
 import { Reward } from './entities/Reward';
 import { RewardContribution } from './entities/RewardContribution';
 import { WalletTransaction } from './entities/WalletTransaction';
+import { AnalyticsEvent } from './entities/AnalyticsEvent';
+import { AiUsage } from './entities/AiUsage';
+import { TrialClaim } from './entities/TrialClaim';
 
 dotenv.config();
 
@@ -40,5 +43,5 @@ export const AppDataSource = new DataSource({
       }),
   synchronize,
   logging: process.env.NODE_ENV === 'development',
-  entities: [Family, User, ChildProfile, Task, Submission, Reward, RewardContribution, WalletTransaction],
+  entities: [Family, User, ChildProfile, Task, Submission, Reward, RewardContribution, WalletTransaction, AnalyticsEvent, AiUsage, TrialClaim],
 });

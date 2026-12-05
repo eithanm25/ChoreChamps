@@ -2,8 +2,8 @@ import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { directUploadLimiter } from '../middleware/rateLimit';
 import { UserRole } from '../entities/User';
-import { SubscriptionTier } from '../entities/Family';
-import { tierAllowsPdfUploads } from '../utils/subscriptionLimits';
+import { entitlementsFor } from '../services/plans';
+import { trackEvent } from '../services/analytics';
 import { createPendingPdfUpload, MAX_DIRECT_PDF_BYTES, type DirectUploadPurpose } from '../services/directUploads';
 
 const router = Router();
@@ -34,8 +34,13 @@ router.post('/pdf-url', requireAuth, directUploadLimiter, async (req: Authentica
     res.status(400).json({ error: 'עליך להשתייך למשפחה כדי להעלות קבצים' });
     return;
   }
-  if (!tierAllowsPdfUploads(user.family.tier ?? SubscriptionTier.FREE)) {
-    res.status(403).json({ error: 'העלאת קבצי PDF זמינה במנוי צ׳אמפ בלבד' });
+  // The Free plan's one lifetime PDF is only counted when the task/submission
+  // is saved (claimPdfKeysOrReject in task.routes.ts) — here we just refuse
+  // early when it's already used.
+  const entitlements = entitlementsFor(user.family);
+  if (!entitlements.pdfUploads) {
+    trackEvent('upgrade_gate_hit', { familyId: user.family.id, userId: user.id, plan: entitlements.plan, props: { feature: 'pdf' } });
+    res.status(403).json({ error: 'העלאת קבצי PDF זמינה במנוי צ׳אמפ — במסלול החינמי אפשר לצרף תמונות', upgrade: 'pdf' });
     return;
   }
 

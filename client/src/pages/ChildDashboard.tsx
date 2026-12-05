@@ -17,7 +17,7 @@ import WalletTransferPanel from '../components/WalletTransferPanel';
 import AvatarBadge from '../components/AvatarBadge';
 import ProfileSettingsPanel from '../components/ProfileSettingsPanel';
 import type { FamilyInfo } from '../types/family';
-import { MAX_EXECUTION_PHOTOS_BY_TIER, tierAllowsPdfUploads } from '../types/family';
+import { uploadLimitsFor } from '../types/family';
 import LandingPage from './LandingPage';
 import { registerForPushNotifications } from '../services/oneSignal';
 import { formatTimeLeft } from '../utils/countdown';
@@ -101,8 +101,7 @@ export default function ChildDashboard({ user, onLogout, onUserUpdate }: ChildDa
   // להעלות קבצים/PDF קיימים (Premium), וכמה תמונות מותר לצרף להגשה
   const [familyInfo, setFamilyInfo] = useState<FamilyInfo | null>(null);
   const familyTier = familyInfo?.tier ?? 'free';
-  const maxExecutionPhotos = MAX_EXECUTION_PHOTOS_BY_TIER[familyTier];
-  const allowPdfUploads = tierAllowsPdfUploads(familyTier);
+  const { maxExecution: maxExecutionPhotos, pdf: allowPdfUploads } = uploadLimitsFor(familyInfo);
 
   // מעקב אחר כל ה-blob URLs שנוצרו כדי לנקות אותם גם אם הרכיב יורד מהמסך באמצע הגשה
   const previewUrlsRef = useRef<string[]>([]);

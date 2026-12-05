@@ -1,7 +1,9 @@
 import { Router, Response } from 'express';
 import { AppDataSource } from '../data-source';
-import { Family, SubscriptionTier } from '../entities/Family';
-import { FREE_TIER_AI_LIMIT, MAX_CHILDREN_PER_FAMILY } from '../utils/subscriptionLimits';
+import { Family } from '../entities/Family';
+import { MAX_CHILDREN_PER_FAMILY } from '../utils/subscriptionLimits';
+import { entitlementsFor } from '../services/plans';
+import { startTrialForNewFamily } from '../services/trials';
 import { User, UserRole } from '../entities/User';
 import { ChildProfile } from '../entities/ChildProfile';
 import {
@@ -63,6 +65,14 @@ router.post(
     user.role = UserRole.PARENT;
     await userRepo.save(user);
 
+    // Every new family gets the free trial — once per parent (services/trials.ts).
+    // A failure here must not fail family creation; the family just starts on Free.
+    try {
+      await startTrialForNewFamily(family, user);
+    } catch (err) {
+      console.error('[family/create] could not start the trial:', err);
+    }
+
     const token = signToken({
       userId: user.id,
       role: user.role,
@@ -106,6 +116,7 @@ router.get('/me', requireAuth, async (req: AuthenticatedRequest, res: Response) 
     return;
   }
 
+  const entitlements = entitlementsFor(family);
   res.json({
     family: {
       id: family.id,
@@ -116,13 +127,21 @@ router.get('/me', requireAuth, async (req: AuthenticatedRequest, res: Response) 
       parentInviteCode: user.role === UserRole.PARENT ? family.parentInviteCode : undefined,
       tier: family.tier,
       aiUsageCount: family.aiUsageCount,
-      // null means "no cap" (PREMIUM) — the frontend's polite quota
-      // message only renders when this is a number. On FREE this is the
-      // one-time lifetime allowance left, not a monthly figure.
-      aiUsagesRemaining:
-        family.tier === SubscriptionTier.FREE
-          ? Math.max(0, FREE_TIER_AI_LIMIT - family.aiUsageCount)
-          : null,
+      // null means "no cap" (PREMIUM) — the frontend's polite quota message
+      // only renders when this is a number. On FREE it's the lifetime
+      // allowance left; during the trial, what's left of the trial's.
+      aiUsagesRemaining: entitlements.aiChecksRemaining,
+      plan: entitlements.plan,
+      trialEndsAt: entitlements.trialEndsAt,
+      entitlements: {
+        recurringTasks: entitlements.recurringTasks,
+        deadlines: entitlements.deadlines,
+        latePenalties: entitlements.latePenalties,
+        pdfUploads: entitlements.pdfUploads,
+        pdfMaxPages: entitlements.pdfMaxPages,
+        maxReferenceFiles: entitlements.maxReferenceFiles,
+        maxExecutionFiles: entitlements.maxExecutionFiles,
+      },
     },
   });
 });

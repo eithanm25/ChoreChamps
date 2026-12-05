@@ -35,7 +35,7 @@ export const authLimiter = rateLimit({
  * to exactly one, see family.routes.ts's POST /create), is the real abuse
  * lever. Nothing today verifies the email or requires solving a CAPTCHA on
  * this path, so a script minting fresh throwaway emails could otherwise
- * spin up unlimited families, each with its own fresh FREE_TIER_AI_LIMIT of
+ * spin up unlimited families, each with its own fresh FREE_AI_CHECKS (services/plans.ts) of
  * real, paid Anthropic vision calls.
  *
  * Opposite of authLimiter on purpose: `skipFailedRequests: true` means only
@@ -99,4 +99,18 @@ export const directUploadLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? 'unauthenticated',
   message: { error: 'הגעתם למגבלת העלאות הקבצים לשעה. נסו שוב מאוחר יותר.' },
+});
+
+/**
+ * `POST /api/events`: client analytics (upgrade screens shown/clicked). A
+ * parent produces a handful a minute at most; this only stops a loop or a
+ * script from filling the events table. Keyed by user id.
+ */
+export const eventsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? 'unauthenticated',
+  message: { error: 'Too many events' },
 });
