@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import type { ChangeEvent, SyntheticEvent } from 'react';
 import axios from 'axios';
+import { Link } from 'react-router-dom';
 import api from '../services/api';
 import type { SafeUser } from '../App';
 import ParentTasksList, { type Task } from '../components/ParentTasksList';
@@ -75,6 +76,15 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [subscriptionOpen, setSubscriptionOpen] = useState(() => isUpgradeFeature(deepLink.upgrade));
   const [helpOpen, setHelpOpen] = useState(false);
+  // קישור "ניהול" — מוצג רק אם השרת אישר שהמשתמש מנהל (לכל השאר מחזיר 404)
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/api/admin/me').then(() => !cancelled && setIsAdmin(true)).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [form, setForm] = useState({ name: '', password: '' });
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [formLoading, setFormLoading] = useState(false);
@@ -527,6 +537,14 @@ export default function ParentDashboard({ user, onLogout, onUserUpdate }: Dashbo
             >
               ?
             </button>
+            {isAdmin && (
+              <Link
+                to="/admin"
+                className="px-4 py-2 bg-slate-800/80 hover:bg-slate-700 border border-slate-700/60 text-slate-200 rounded-full text-sm font-bold transition-all"
+              >
+                🛠️ ניהול
+              </Link>
+            )}
             <button
               onClick={onLogout}
               className="px-5 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 rounded-full text-sm font-bold transition-all shadow-lg"

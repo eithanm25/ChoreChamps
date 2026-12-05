@@ -28,6 +28,8 @@ import { NotificationProvider } from './contexts/NotificationContext';
 const ParentOnboardingPage = lazy(() => import('./pages/ParentOnBoardingPage'));
 const ParentDashboard = lazy(() => import('./pages/ParentDashboard'));
 const ChildDashboard = lazy(() => import('./pages/ChildDashboard'));
+// Owners only — the page asks the server, which checks admin status on every request.
+const AdminPage = lazy(() => import('./pages/AdminPage'));
 
 // Same env var name the .env file already uses (VITE_CLIENT_ID, not the
 // VITE_GOOGLE_CLIENT_ID a fresh setup might expect) — kept as-is rather than
@@ -275,6 +277,12 @@ export default function App(): React.ReactNode {
               <Navigate to="/" replace />
             )
           }
+        />
+
+        {/* דשבורד ניהול (בעלי האפליקציה בלבד) */}
+        <Route
+          path="/admin"
+          element={token && user?.role === 'parent' ? <AdminPage /> : <Navigate to="/" replace />}
         />
 
         {/* דשבורד ילדים */}

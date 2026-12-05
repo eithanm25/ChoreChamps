@@ -17,9 +17,9 @@ export const EVENT_NAMES = [
   // Plan limits — a moment where the upgrade screen will be offered
   'upgrade_gate_hit', // props.feature: 'recurring' | 'deadlines' | 'ai_quota' | 'pdf'
   // Upgrade screens (from the client)
-  'upgrade_screen_shown', // props.trigger
-  'upgrade_screen_clicked', // props.trigger, props.billing: 'monthly' | 'annual'
-  'checkout_opened',
+  'upgrade_screen_shown', // props.feature, props.trial_days_left (in a trial)
+  'upgrade_screen_clicked', // props.feature, props.interval: 'month' | 'year'
+  'checkout_opened', // props.feature, props.interval
   // Subscriptions (Paddle webhook)
   'subscription_started', // props.billing
   'subscription_canceled', // props.reason (optional, from the client)
@@ -28,6 +28,8 @@ export const EVENT_NAMES = [
   'task_created', // props: recurring, deadline, penalty, homework, aiReview
   'ai_check_used', // props.bucket: 'free' | 'trial' | 'unlimited'
   'ai_check_skipped_no_quota',
+  // Admin dashboard access (userId = the admin; props.section, props.target_family)
+  'admin_viewed',
 ] as const;
 
 export type EventName = (typeof EVENT_NAMES)[number];
