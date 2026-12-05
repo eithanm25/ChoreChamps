@@ -8,7 +8,7 @@
  *      native-binary library this one manual/occasional script needs and
  *      nothing else does (not the app bundle, not `build`/`dev`/`lint`), so
  *      keeping it out of package.json keeps every real install (including
- *      every Vercel deploy) lighter. Install it on-demand right before running
+ *      every Cloudflare deploy) lighter. Install it on-demand right before running
  *      this:  npm install --no-save sharp --workspace=client
  *   3. Run  npm run icons   from client/  (or  npm run icons --workspace=client).
  *
